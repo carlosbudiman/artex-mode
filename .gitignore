@@ -1,0 +1,17 @@
+# Python bytecode
+__pycache__/
+*.pyc
+
+# engagement workspaces and scratch output (never commit target data)
+artex-workspace/
+eng/
+*.bib-*
+*.bak-*
+
+# node artifacts from artex-skills/api-recon/scripts
+node_modules/
+
+# editors / OS
+.DS_Store
+.idea/
+.vscode/

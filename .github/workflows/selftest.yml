@@ -1,0 +1,54 @@
+name: selftest
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Byte-compile the engine
+        run: python3 -m py_compile artex-mode/scripts/artex_graph.py artex-mode/scripts/validate_workspace.py
+
+      - name: Engine self-test
+        run: bash artex-mode/scripts/selftest.sh
+
+      - name: Skill frontmatter parses
+        run: |
+          python3 - <<'PY'
+          import pathlib, sys
+          try:
+              import yaml
+          except ImportError:
+              print("pyyaml missing, skipping frontmatter check")
+              sys.exit(0)
+          bad = []
+          for p in pathlib.Path(".").rglob("SKILL.md"):
+              text = p.read_text(encoding="utf-8")
+              if not text.startswith("---"):
+                  bad.append(f"{p}: no frontmatter")
+                  continue
+              front = text.split("---", 2)[1]
+              try:
+                  meta = yaml.safe_load(front)
+              except Exception as exc:
+                  bad.append(f"{p}: {exc}")
+                  continue
+              for key in ("name", "description"):
+                  if not meta.get(key):
+                      bad.append(f"{p}: missing {key}")
+          if bad:
+              print("\n".join(bad))
+              sys.exit(1)
+          print("frontmatter ok")
+          PY
