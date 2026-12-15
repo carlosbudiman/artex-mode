@@ -1,4 +1,4 @@
-# ARTEX Mode
+# artex but now a skills.md, no bloatware, run it through hermes or your favorite harness
 
 Multi-agent authorized pentest orchestration for [Hermes Agent](https://github.com/NousResearch/hermes-agent):
 a coordinator plus N parallel workers, two linked graphs, a coverage ledger, and one
