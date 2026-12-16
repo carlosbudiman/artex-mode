@@ -64,7 +64,7 @@ is not, so the directory split is what prevents lost evidence.
 | Symptom | Cause | Handling |
 |---|---|---|
 | Call rejected for an unknown task key (for example `output`) | each task dict takes only `goal`, `context`, `output_schema`, `images` | the batch is atomic: no task starts, so nothing to clean up. Drop the key and resend the same task list unchanged |
-| Intent still `claimed` after results | worker stopped without closing | close it yourself with the reason; reopen as a new intent if needed |
+| Intent still `claimed` after results | worker stopped without closing | close it `--status failed --failure-class unknown`, then create a retry intent (claim only accepts `pending`) |
 | Whole batch dies with `interrupted` or `session turn lease lost`, children never return | a second Hermes process took the session, and children die with it | nothing is lost if the packet made them write as they go: read the tail of each `live_transcripts` path to recover facts, inspect `workers/wX/`, close the stale claims, and re-dispatch with the same intents plus one line telling the worker to save each result to disk immediately |
 | Summary claims a finding, no evidence path | model narration | reopen the intent; do not record the finding |
 | Two summaries, same finding | both workers hit the same endpoint | merge; add a `notes` correction row |
@@ -74,18 +74,45 @@ is not, so the directory split is what prevents lost evidence.
 
 ## Recovering a killed batch
 
-A batch can die mid-round without returning anything: the runtime reports
-`interrupted` or `session turn lease lost` for every task. The children are gone,
-but their work is usually not. Each task has an append-only transcript at the
-`live_transcripts` path from the dispatch result; its tail holds the last tool
-results even when no summary was produced. Recovery order: read the three tails,
-list `workers/wX/` for the artifacts they wrote, close every intent still
-`claimed`, record the salvaged observations as facts with those paths, then
-dispatch the next round normally. Do not re-run the same intents blind; you will
-pay twice for the same requests and may double a finding.
+A batch can die mid-round without returning anything: the operator restarts the
+VM, the provider stalls, or the runtime reports `interrupted` or `session turn
+lease lost` for every task. The children are gone, but their work is usually
+not: each task has an append-only transcript at the `live_transcripts` path and
+`workers/wX/raw/` holds whatever they wrote.
 
-Because of this, every packet carries one sentence: work in small steps and write
-each result to disk as it lands, so partial work survives if the batch is killed.
+Recovery order:
+
+1. `status`: every intent of the dead round is still `claimed`. Close each one
+   `close --id iN --status failed --failure-class unknown --actor coordinator
+   --note "worker lost mid-round"`. `claim` only accepts a pending intent, so
+   the old ids cannot be re-claimed and must not be re-dispatched.
+2. Create fresh retry intents (`intent-add`, same assets/goal/priority) with
+   `(retry)` in the title and the salvage path in `--body`: `salvage:
+   workers/wX/raw`.
+3. Packet line for the new worker: "your dead predecessor's partial scans are
+   in workers/wX/raw (read-only) - reuse them, re-verify any service by banner
+   before counting it."
+4. Post one blackboard `notes` row with the salvage path so later workers do
+   not rescan from zero, then dispatch normally. Never re-run the same scanner
+   from zero; you pay twice and may double a finding.
+
+## Stalled workers
+
+A round can be alive but not progressing: children sit on a provider timeout or
+a hung command and write nothing. While the batch runs, `stat -c %y` over the
+`live_transcripts` files shows which workers are still active.
+
+- A worker quiet for 5-10 minutes while peers still write is stalled. Send it
+  `delegate_task(action="steer", subagent_id=<id>, message="Checkpoint nudge: if
+  a command is hung, kill it; write your current facts/coverage rows to the
+  graph now; keep files saved as they land; finish the intent")`. Steering lands
+  on its next tool result and never interrupts an in-flight call.
+- Every packet says: commit a fact or coverage row after each host, not at the
+  end. Workers that scan ten hosts and die before writing leave zero graph rows
+  and the work has to be re-read from `workers/wX/raw`.
+- The same steer also works through a provider stall: the message is delivered
+  when the model call returns, so the worker lands what it holds instead of
+  starting another scan.
 
 ## Verification is yours
 

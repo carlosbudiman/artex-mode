@@ -76,17 +76,25 @@ W1 claims i4 (prereq f2 satisfied). Creates a second account in the authorized
 test tenant, swaps the object id, saves both responses, writes:
 
     d1  finding high CWE-639 "BOLA: any user reads any profile"
+        cvss "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N"  -> 8.1 High (computed)
         measured "2 of 2 swapped ids returned a foreign tenant row; admin id 403"
         proof_basis executed-live
+        poc_prereq "Two accounts in different tenants"
+        poc_step "Sign in as user A, open Profile -> Network shows GET /v1/users/1 (200)"
+        poc_step "Change the id to 2 -> 200 with user B's email and name"
         evidence workers/w1/raw/w1_idor_a.txt, workers/w1/raw/w1_idor_b.txt
 
 W2 claims i5, finds the upload rejects `.php` but accepts `.phtml` with a GIF
 header, writes a controlled file and reads it back through the same vhost:
 
     d2  finding critical CWE-434 "Unauthenticated upload of executable .phtml"
+        cvss "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"  -> 9.8 Critical
         measured "1 of 6 extension variants (phtml, GIF header) executed; 5 rejected"
         proof_basis executed-live
         counterevidence "php, php5, php7, phar and .htaccess all rejected"
+        poc_prereq "curl on the tester's machine"
+        poc_step "curl -F file=@proof.phtml;type=image/gif https://app.acme.test/upload.php -> 200 ok"
+        poc_step "Open /uploads/proof.phtml?cmd=id -> uid=33(www-data)"
 
 W3 claims i6 and posts a credential found in a JS source map:
 
@@ -124,6 +132,7 @@ stops rather than gold-plating.
     $G export
     $G status
     $G coverage list
+    $G render --out reports/draft-findings.md
 
     ROUND 2 | agents 3 | target acme.test
     goals    : 2 met / 2 total

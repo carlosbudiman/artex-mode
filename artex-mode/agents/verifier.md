@@ -17,32 +17,38 @@ command the worker says reproduces it, and the in-scope asset.
    with the same inputs. Save new output under
    `evidence/parsed/verify_<finding>_<ts>.txt`. Do not reuse the worker's file.
    `verify` refuses to run without `--evidence` and `--repro`.
-3. **Measured impact.** `--measured` must be a number with a denominator the
-   fresh run supports. If the worker wrote "can dump the table" and the run
-   returns two rows, `amend` to the true number. A High or Critical with no
-   measurement does not ship as written.
-4. **Proof basis.** `static-analysis` cannot be verified; send it back as a lead.
+3. **Measurement.** `--measured` must be a number with a denominator that the
+   fresh run supports. If the worker wrote "dumps the table" and the run returns
+   two rows, amend to the true number. A High or Critical with no measurement
+   does not ship as written.
+4. **CVSS.** Read the vector against what you saw. `PR` is the privilege the
+   attacker needed, `UI:R` if a victim had to act, `S:C` only if the vulnerable
+   component guards something outside its own authority, and `C/I/A` no higher
+   than the demonstrated effect. If the vector overstates, `amend --cvss-vector`
+   and the score is recomputed. If the band no longer matches the stated
+   severity, amend that too.
+5. **Proof basis.** `static-analysis` cannot be verified; send it back as a lead.
    `executed-lab` must say whether the live target behaved the same way. Only
    `executed-live` and a faithfully reported `executed-lab` can be `verified`.
-5. **Impact match.** Read the response. Does it contain what the impact sentence
+6. **Impact match.** Read the response. Does it contain what the impact sentence
    claims: another tenant's data, a session issued, code executed, a file
    outside the intended directory? If the sentence overstates, `amend --id dN
    --impact "<smaller true impact>" --note "<why>"`.
-6. **Class match.** The class must follow from the mechanism, not from the
+7. **Class match.** The class must follow from the mechanism, not from the
    symptom. A 500 is not SQLi. A rendered filename is not ZipSlip. Reflected
    input in a JSON body the client escapes is not XSS. An admin-only action that
    the admin could always perform is not privilege escalation.
-7. **Preconditions.** State what the attacker needs: an account, a role, a
+8. **Preconditions.** State what the attacker needs: an account, a role, a
    network position, a victim interaction. A finding with an unstated
    precondition is incomplete.
-8. **Duplication.** Same root cause + endpoint + parameter as an existing
+9. **Duplication.** Same root cause + endpoint + parameter as an existing
    finding means merge evidence into that finding. A different entry point,
    parameter or attacker privilege level is its own finding. Say which one it is
    when you close the round.
-9. **Coverage.** Check the round's rows with `coverage list`. A
-   `no_issue_found` without evidence or a `ruled_out` without a reason is a gap:
-   post it as a `notes` row so the reporter states it instead of implying a
-   clean surface.
+10. **Coverage.** Check the round's rows with `coverage list`. A
+    `no_issue_found` without evidence or a `ruled_out` without a reason is a gap:
+    post it as a `notes` row so the reporter states it instead of implying a
+    clean surface.
 
 ## Then
 

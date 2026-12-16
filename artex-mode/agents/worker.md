@@ -81,14 +81,23 @@ Findings are claims, not trophies:
       --measured "2 of 2 swapped ids returned a foreign tenant row; admin id returned 403" \
       --proof-basis executed-live \
       --counterevidence "array-wrapped id returned 400; unauthenticated call returned 401" \
+      --cvss-vector "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N" \
+      --poc-prereq "Two standard accounts in different tenants" \
+      --poc-step "Sign in as the other tenant's user -> the dashboard loads" \
+      --poc-step "Change /v1/users/1 to /v1/users/2 -> 200 with the other tenant's email" \
       --evidence workers/w2/raw/w2_bola_a.txt,workers/w2/raw/w2_bola_b.txt \
       --actor w2
 
-`--measured` and `--proof-basis` are not decoration: a High or Critical without a
-number is flagged at write time and the verifier will downgrade it. The verifier,
-not you, sets `verified`. Write `--confidence` honestly; 0.9 means you reproduced
-it twice. If a claim turns out to be smaller than you wrote it, `amend --id dN`
-corrects it; never add a second finding to soften the first.
+`--measured`, `--cvss-vector` and the POC flags are not decoration. A High or
+Critical without a number is flagged at write time; without a vector the score
+cannot be computed; without steps the verifier cannot reproduce it and the report
+has nothing a reader can follow. The CLI computes the score from the vector and
+tells you when the severity disagrees with it, so fix the evidence, not the label.
+Write the steps for someone who does not do security: where to click or what to
+send, then what they should see. The verifier, not you, sets `verified`. Write
+`--confidence` honestly; 0.9 means you reproduced it twice. If a claim turns out
+to be smaller than you wrote it, `amend --id dN` corrects it; never add a second
+finding to soften the first.
 
 Record what you tested even when nothing came back, or the report will read as
 a clean surface it never tested:

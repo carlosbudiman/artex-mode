@@ -57,6 +57,92 @@ PROOF_BASIS = ("executed-live", "executed-lab", "static-analysis")
 COVERAGE_OUTCOMES = ("reported", "no_issue_found", "ruled_out",
                      "not_applicable", "needs_follow_up")
 
+# CVSS v3.1 base metrics. The score is computed here, not typed by an agent, so a
+# finding cannot claim 9.8 with a vector that resolves to 5.3.
+CVSS_WEIGHTS = {
+    "AV": {"N": 0.85, "A": 0.62, "L": 0.55, "P": 0.2},
+    "AC": {"L": 0.77, "H": 0.44},
+    "PR": {"N": 0.85, "L": 0.62, "H": 0.27},
+    "PR_S": {"N": 0.85, "L": 0.68, "H": 0.5},
+    "UI": {"N": 0.85, "R": 0.62},
+    "CIA": {"H": 0.56, "L": 0.22, "N": 0.0},
+}
+CVSS_REQUIRED = ("AV", "AC", "PR", "UI", "S", "C", "I", "A")
+
+# Outcomes a finding may carry, from a POC standpoint. `--poc-step` writes a
+# numbered step, `--poc-prereq` writes what the reader must have first.
+POC_HINT = ("each step: where to click or what to send, then what you should see")
+
+
+def cvss_band(score):
+    if score <= 0:
+        return "none"
+    if score < 4.0:
+        return "low"
+    if score < 7.0:
+        return "medium"
+    if score < 9.0:
+        return "high"
+    return "critical"
+
+
+def _roundup(x):
+    import math
+    return math.ceil(round(x, 6) * 10) / 10.0
+
+
+def cvss_parse(vector):
+    """Parse CVSS:3.1/AV:N/... into a dict. Raises ValueError on a bad vector."""
+    if not vector:
+        raise ValueError("empty vector")
+    v = vector.strip()
+    if v.upper().startswith("CVSS:3.1/"):
+        v = v[len("CVSS:3.1/"):]
+    elif v.upper().startswith("CVSS:3.0/"):
+        v = v[len("CVSS:3.0/"):]
+    m = {}
+    for part in v.split("/"):
+        if not part:
+            continue
+        if ":" not in part:
+            raise ValueError("metric %r is not KEY:VALUE" % part)
+        k, val = part.split(":", 1)
+        k, val = k.upper().strip(), val.upper().strip()
+        if k not in CVSS_REQUIRED:
+            raise ValueError("unknown or unsupported metric %s (base metrics only: %s)"
+                             % (k, ", ".join(CVSS_REQUIRED)))
+        m[k] = val
+    missing = [k for k in CVSS_REQUIRED if k not in m]
+    if missing:
+        raise ValueError("vector is missing " + ", ".join(missing))
+    for k in ("AV", "AC", "PR", "UI", "S", "C", "I", "A"):
+        allowed = {"S": ("U", "C")}.get(k, tuple(CVSS_WEIGHTS.get(k, CVSS_WEIGHTS["CIA"]).keys()))
+        if m[k] not in allowed:
+            raise ValueError("%s must be one of %s, got %s" % (k, "/".join(allowed), m[k]))
+    return m
+
+
+def cvss_base_score(vector):
+    """CVSS v3.1 base score and band, computed per the specification."""
+    m = cvss_parse(vector)
+    changed = m["S"] == "C"
+    iss = 1 - ((1 - CVSS_WEIGHTS["CIA"][m["C"]]) *
+               (1 - CVSS_WEIGHTS["CIA"][m["I"]]) *
+               (1 - CVSS_WEIGHTS["CIA"][m["A"]]))
+    if changed:
+        impact = 7.52 * (iss - 0.029) - 3.25 * ((iss - 0.02) ** 15)
+    else:
+        impact = 6.42 * iss
+    pr = CVSS_WEIGHTS["PR_S"][m["PR"]] if changed else CVSS_WEIGHTS["PR"][m["PR"]]
+    exploitability = 8.22 * CVSS_WEIGHTS["AV"][m["AV"]] * CVSS_WEIGHTS["AC"][m["AC"]] * pr * CVSS_WEIGHTS["UI"][m["UI"]]
+    if impact <= 0:
+        return 0.0, "none"
+    if changed:
+        score = _roundup(min(1.08 * (impact + exploitability), 10))
+    else:
+        score = _roundup(min(impact + exploitability, 10))
+    return score, cvss_band(score)
+
 
 def now():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -436,19 +522,41 @@ def cmd_node_add(a):
                         "measured": a.measured or "",
                         "proof_basis": a.proof_basis or "",
                         "counterevidence": a.counterevidence or "",
+                        "cvss_vector": a.cvss_vector or "",
+                        "cvss_score": None, "cvss_band": "",
+                        "poc_prereqs": list(a.poc_prereq or []),
+                        "poc_steps": list(a.poc_step or []),
                         "amendments": []})
+            if a.cvss_vector:
+                try:
+                    score, band = cvss_base_score(a.cvss_vector)
+                except ValueError as exc:
+                    die("bad --cvss-vector: %s" % exc)
+                rec["cvss_score"] = score
+                rec["cvss_band"] = band
         st["nodes"][nid] = rec
         add_edge(st, a.parent, nid, EDGE_BY_CHILD[a.type], a.actor)
         for aid in rec["assets"]:
             add_edge(st, nid, aid, "anchored_to", a.actor)
-        return {"action": a.type + ".add", "id": nid}
+        return {"action": a.type + ".add", "id": nid,
+                "cvss_score": rec.get("cvss_score"), "cvss_band": rec.get("cvss_band")}
     out = mutate(a.workspace, a.actor, fn)
     nid = out["id"]
-    if a.type == "finding" and a.severity in ("high", "critical") and not (a.measured or "").strip():
-        print("%s %s (WARN: %s finding with no --measured impact, add the number "
-              "and its denominator or the verifier will downgrade it)"
-              % (nid, a.severity, a.severity))
-        return
+    if a.type == "finding":
+        warns = []
+        if a.severity in ("high", "critical") and not (a.measured or "").strip():
+            warns.append("no --measured impact, add the number and its denominator")
+        if not (a.cvss_vector or "").strip():
+            warns.append("no --cvss-vector, the client pack needs a score")
+        elif out.get("cvss_band") and out["cvss_band"] != a.severity:
+            warns.append("--severity %s disagrees with the vector (%s = %s %.1f)"
+                         % (a.severity, a.cvss_vector.strip(), out["cvss_band"],
+                            out["cvss_score"] or 0.0))
+        if a.severity in ("high", "critical") and not (a.poc_step or []):
+            warns.append("no --poc-step, a reader cannot reproduce it")
+        if warns:
+            print("%s %s (WARN: %s)" % (nid, a.severity, "; ".join(warns)))
+            return
     print(nid)
 
 
@@ -498,8 +606,14 @@ def cmd_amend(a):
     """Rewrite a finding's claim to the true impact. Verifier-only in practice."""
     fields = {"impact": a.impact, "severity": a.severity, "title": a.title}
     changes = {k: v for k, v in fields.items() if v is not None}
+    if getattr(a, "cvss_vector", None) is not None:
+        try:
+            score, band = cvss_base_score(a.cvss_vector)
+        except ValueError as exc:
+            die("bad --cvss-vector: %s" % exc)
+        changes.update({"cvss_vector": a.cvss_vector, "cvss_score": score, "cvss_band": band})
     if not changes:
-        die("nothing to amend: pass --impact, --severity or --title")
+        die("nothing to amend: pass --impact, --severity, --title or --cvss-vector")
 
     def fn(st):
         n = node(st, a.id)
@@ -514,6 +628,131 @@ def cmd_amend(a):
 
     out = mutate(a.workspace, a.actor, fn)
     print("%s amended: %s" % (out["id"], ", ".join(sorted(out["changes"]))))
+
+
+def _asset_label(st, aid):
+    a = st["assets"].get(aid) or {}
+    return "%s %s" % (aid, a.get("value", ""))
+
+
+def finding_block(st, n):
+    """One client-pack finding, rendered from the graph. Missing evidence is a
+    visible TODO so an incomplete record cannot pass as a finished report."""
+    sev = n.get("severity", "info")
+    vec = n.get("cvss_vector") or ""
+    score = n.get("cvss_score")
+    band = n.get("cvss_band") or ""
+    out = []
+    out.append("### %s %s" % (n["id"], n["title"]))
+    out.append("")
+    if score is None:
+        out.append("**Severity:** %s  |  **CVSS:** none recorded (TODO: add a v3.1 vector)"
+                   % sev.capitalize())
+    else:
+        mismatch = " - SEVERITY/VECTOR MISMATCH" if band and band != sev else ""
+        out.append("**Severity:** %s  |  **CVSS 3.1:** %.1f %s (``%s``)%s"
+                   % (sev.capitalize(), score, band.capitalize(), vec, mismatch))
+    out.append("")
+    out.append("**Assets:** " + (", ".join(_asset_label(st, a) for a in n.get("assets", [])) or "TODO"))
+    out.append("**Class:** " + (n.get("cls") or "TODO"))
+    out.append("**State:** " + n.get("status", "") +
+               ("  (verified %s)" % n.get("verified_at", "") if n.get("verified") else "  (not verified)"))
+    out.append("")
+    out.append("#### Impact")
+    out.append(n.get("impact") or "TODO: one sentence naming who can do what, to which data, at what scale.")
+    out.append("")
+    if n.get("measured"):
+        out.append("**Measured:** " + n["measured"])
+    else:
+        out.append("**Measured:** TODO: outcome as a number with its denominator.")
+    if n.get("proof_basis"):
+        out.append("**Proof basis:** " + n["proof_basis"])
+    if n.get("counterevidence"):
+        out.append("**Counterevidence:** " + n["counterevidence"])
+    out.append("")
+    out.append("#### Prerequisites")
+    prereqs = n.get("poc_prereqs") or []
+    if prereqs:
+        for i, p in enumerate(prereqs, 1):
+            out.append("%d. %s" % (i, p))
+    else:
+        out.append("TODO: what the reader needs first (account, role, browser, tool, network access).")
+    out.append("")
+    out.append("#### Steps to reproduce")
+    steps = n.get("poc_steps") or []
+    if steps:
+        for i, s in enumerate(steps, 1):
+            out.append("%d. %s" % (i, s))
+    else:
+        out.append("TODO: numbered steps. Each step says where to click or what to send, then what you should see.")
+    out.append("")
+    ev = n.get("evidence") or []
+    out.append("**Evidence:** " + (", ".join("`%s`" % e for e in ev) if ev else "TODO: path to the saved request/response"))
+    if n.get("repro"):
+        out.append("**Verifier command:** ``%s``" % n["repro"])
+    out.append("")
+    out.append("#### Remediation")
+    out.append("TODO: numbered, specific to the handler or component; say what to check server-side.")
+    out.append("")
+    return "\n".join(out)
+
+
+def cmd_show(a):
+    st = read_state(a.workspace)
+    n = node(st, a.id)
+    if not n:
+        die("no node %s" % a.id)
+    print("id      : " + n["id"])
+    print("type    : " + n["type"])
+    print("status  : " + n.get("status", ""))
+    print("created : " + n.get("created", "") + "  by " + n.get("actor", ""))
+    print("title   : " + n.get("title", ""))
+    for k in ("body", "done_when", "method", "skill", "priority", "impact",
+              "measured", "proof_basis", "counterevidence", "cvss_vector",
+              "cvss_score", "cvss_band", "source", "confidence", "severity", "cls"):
+        v = n.get(k)
+        if v not in (None, "", []):
+            print("%-8s: %s" % (k[:8], v))
+    for k in ("assets", "evidence", "poc_prereqs", "poc_steps"):
+        v = n.get(k)
+        if v:
+            print("%-8s: %s" % (k[:8], v))
+    kids = [e["to"] for e in st["edges"] if e.get("frm") == n["id"] and e.get("rel") in ("produced", "hinted")]
+    if kids:
+        print("children: " + ", ".join(kids))
+    if n.get("amendments"):
+        print("amendments:")
+        for am in n["amendments"]:
+            print("  %s %s %s -> %s" % (am.get("ts", ""), am.get("actor", ""), am.get("from"), am.get("to")))
+    if n["type"] == "finding" and a.pack:
+        print()
+        print(finding_block(st, n))
+
+
+def cmd_render(a):
+    st = read_state(a.workspace)
+    findings = ([node(st, a.id)] if a.id else
+                [n for n in st["nodes"].values() if n["type"] == "finding"])
+    findings = [n for n in findings if n]
+    if not findings:
+        die("no finding to render")
+    findings.sort(key=lambda n: (-(n.get("cvss_score") or 0), n["id"]))
+    head = ["# Finding drafts", "",
+            "Generated %s from graph/state.json." % now(),
+            "Every TODO below is a hole in the client pack: fill it before the report ships.",
+            ""]
+    body = []
+    for n in findings:
+        body.append(finding_block(st, n))
+    text = "\n".join(head + body)
+    if a.out:
+        path = a.out if os.path.isabs(a.out) else os.path.join(a.workspace, a.out)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text + "\n")
+        print("wrote %s" % path)
+    else:
+        print(text)
 
 
 def cmd_verify(a):
@@ -698,6 +937,17 @@ def cmd_validate(a):
                                      % (n["id"], n.get("severity")))
                     if n.get("verified") and not n.get("repro"):
                         warns.append("finding %s verified without a reproduction command" % n["id"])
+                    if not n.get("cvss_vector"):
+                        warns.append("finding %s has no CVSS vector, the client pack needs a score" % n["id"])
+                    elif n.get("cvss_band") and n["cvss_band"] != n.get("severity"):
+                        warns.append("finding %s: severity %s disagrees with its vector (%s %.1f)"
+                                     % (n["id"], n.get("severity"), n["cvss_band"],
+                                        n.get("cvss_score") or 0.0))
+                    if not n.get("impact"):
+                        warns.append("finding %s has no impact sentence" % n["id"])
+                    if n.get("verified") and not n.get("poc_steps"):
+                        warns.append("finding %s verified without --poc-step: the report cannot "
+                                     "show a reader how to reproduce it" % n["id"])
                 if n["type"] == "goal" and n["status"] == "met" and not n.get("evidence"):
                     warns.append("goal %s met without evidence" % n["id"])
             for cid, kind in coverage_gaps(st):
@@ -820,7 +1070,24 @@ def main():
                     help="finding only: how it was proven")
     sp.add_argument("--counterevidence",
                     help="finding only: what you tested that did not work")
+    sp.add_argument("--cvss-vector", dest="cvss_vector",
+                    help="finding only: CVSS 3.1 base vector, e.g. CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N (score is computed)")
+    sp.add_argument("--poc-prereq", dest="poc_prereq", action="append", default=[],
+                    help="finding only: repeatable; one prerequisite per flag")
+    sp.add_argument("--poc-step", dest="poc_step", action="append", default=[],
+                    help="finding only: repeatable; one numbered reproduction step per flag, "
+                         "each ending in the observation it should produce")
     sp.set_defaults(fn=cmd_node_add)
+
+    sp = sub.add_parser("show", help="print every field of one node")
+    sp.add_argument("--id", required=True)
+    sp.add_argument("--pack", action="store_true", help="also render the client-pack block")
+    sp.set_defaults(fn=cmd_show)
+
+    sp = sub.add_parser("render", help="render findings as client-pack markdown")
+    sp.add_argument("--id", help="one finding; omit for all")
+    sp.add_argument("--out", help="write here (relative to the workspace) instead of stdout")
+    sp.set_defaults(fn=cmd_render)
 
     sp = sub.add_parser("coverage", help="record what was examined per risk class (incl. negative)")
     common(sp, "worker")
@@ -848,6 +1115,8 @@ def main():
     sp.add_argument("--impact")
     sp.add_argument("--severity", choices=["info", "low", "medium", "high", "critical"])
     sp.add_argument("--title")
+    sp.add_argument("--cvss-vector", dest="cvss_vector",
+                    help="recompute the score from a new CVSS 3.1 vector")
     sp.add_argument("--note", help="why the claim changed")
     sp.add_argument("--actor", required=True)
     sp.set_defaults(fn=cmd_amend)

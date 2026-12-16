@@ -49,17 +49,43 @@ fi
 "${G[@]}" add --type fact --title "PHP 8.2.18 on the vhost" --parent i1 \
   --asset a2 --source tool_output --evidence evidence/raw/w1_map.txt --actor w1 >/dev/null
 
-# findings carry measured impact and a proof basis; amend rewrites the claim
+# findings carry measured impact, a CVSS vector, a proof basis and a numbered POC
 printf '200 + foreign email\n' > "$WS/evidence/raw/w2_a.txt"
 "${G[@]}" add --type finding --title "BOLA on /v1/users" --parent i2 --asset a2 \
-  --severity high --class CWE-639 --impact "cross-tenant read" \
+  --severity high --class CWE-639 --impact "cross-tenant read of name and email" \
   --measured "2 of 2 reads returned a foreign tenant row" \
   --proof-basis executed-lab \
   --counterevidence "array-wrapped id returned 400" \
+  --cvss-vector "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N" \
+  --poc-prereq "Two standard accounts in the same tenant" \
+  --poc-prereq "A browser and the API host reachable from your machine" \
+  --poc-step "Sign in as user A and copy the Authorization header from devtools -> you are on /v1/users" \
+  --poc-step "Request /v1/users/2 with user A's header -> 200 and the body contains user B's email" \
   --evidence evidence/raw/w2_a.txt --actor w2 >/dev/null
 "${G[@]}" amend --id d1 --impact "cross-tenant read of name and email" \
   --note "verifier: body carried two fields, not the full record" --actor verifier >/dev/null
 grep -q 'finding.amend' "$WS/graph/journal.jsonl" || fail "amend not journaled"
+
+# a vector that disagrees with the stated severity is flagged, not silently kept
+out=$("${G[@]}" add --type finding --title "mismatch probe" --parent i2 --asset a2 \
+  --severity critical --class CWE-200 --impact "x" --measured "1 of 1" \
+  --proof-basis executed-lab --cvss-vector "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N" \
+  --poc-step "open the page -> alert fires" --evidence evidence/raw/w2_a.txt --actor w2)
+echo "$out" | grep -q "disagrees with the vector" || fail "severity/CVSS mismatch not flagged"
+
+# a malformed vector is rejected outright
+if "${G[@]}" add --type finding --title "bad vector" --parent i2 --asset a2 \
+    --severity high --class CWE-79 --impact x --cvss-vector "AV:N/AC:L" >/dev/null 2>&1; then
+  fail "malformed CVSS vector accepted"
+fi
+
+# the client-pack renderer produces CVSS, impact, prerequisites and numbered steps
+"${G[@]}" render --out reports/draft-findings.md >/dev/null
+grep -q "CVSS 3.1:\*\* 8.1 High" "$WS/reports/draft-findings.md" || fail "render missing CVSS score"
+grep -q "#### Impact" "$WS/reports/draft-findings.md" || fail "render missing impact section"
+grep -q "#### Prerequisites" "$WS/reports/draft-findings.md" || fail "render missing prerequisites"
+grep -q "1. Sign in as user A" "$WS/reports/draft-findings.md" || fail "render missing numbered POC steps"
+"${G[@]}" show --id d1 --pack | grep -q "cvss_vec" || fail "show does not expose the CVSS vector"
 
 # a high finding with no measured impact is flagged at write time
 out=$("${G[@]}" add --type finding --title "unquantified" --parent i2 --asset a2 \
