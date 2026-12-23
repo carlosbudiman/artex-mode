@@ -11,7 +11,7 @@ content or the finding does not ship.
     Severity: <Critical|High|Medium|Low>  |  CVSS 3.1: <score> <band> (<vector>)
     Asset: <exact URL or host>
     Class: <CWE-id> <official CWE name>
-    State: verified <UTC timestamp> by <verifier>
+    State: verified <UTC timestamp> by <verifier> (POC gate passed)
 
     Description
       <2-4 sentences: the mechanism, in order of execution. What the code trusts
@@ -26,6 +26,9 @@ content or the finding does not ship.
 
     Proof basis
       <executed-live | executed-lab | static-analysis>
+
+    Code locations
+      <path:line in the supplied source; required in whitebox, omit in blackbox>
 
     Counterevidence
       <What was tried that did not work, so the reader does not ask again.>
@@ -42,6 +45,14 @@ content or the finding does not ship.
 
     Expected result
       <The final screen or response, quoted verbatim, secrets redacted.>
+
+    Executable POC
+      Script: pocs/dN/poc.py
+      Run from the workspace root:
+        python3 pocs/dN/poc.py --mode attack   -> prints POC-CONFIRMED
+        python3 pocs/dN/poc.py --mode control  -> prints POC-CONTROL-CLEAN
+      Gate transcripts: evidence/poc/dN_attack_<ts>.txt, dN_control_<ts>.txt
+      Secrets: --secret-env NAME=bb/secrets/file (never embedded in the script)
 
     Evidence
       <Request/response excerpt, UTC timestamp, workspace path, redactions.>
@@ -194,3 +205,7 @@ content or the finding does not ship.
 - Measured impact that restates the claim ("full account takeover") with no number.
 - Remediation that says "validate input" or "improve access control".
 - A POC that only works because you had a shell on the box.
+- A control branch that prints POC-CONFIRMED (the effect is not specific).
+- A hardcoded bearer token, JWT or API key in the POC script.
+- A `static-analysis` line or version banner presented as a verified finding.
+- Reusing a stale PoC script after editing it (the gate stores its sha256).

@@ -27,11 +27,18 @@ import sys
 import tempfile
 import time
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
-VERSION = 1
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import poc_runner  # noqa: E402
+import whitebox_map  # noqa: E402
+
+VERSION = 2
 NODE_PREFIX = {"goal": "g", "intent": "i", "fact": "f", "finding": "d", "hint": "h"}
 NODE_TYPES = tuple(NODE_PREFIX)
-ASSET_TYPES = ("root_domain", "subdomain", "ip", "service", "endpoint", "app")
+ASSET_TYPES = ("root_domain", "subdomain", "ip", "service", "endpoint", "app", "source", "route")
 EDGE_BY_CHILD = {
     "intent": "spawns",      # goal -> intent
     "fact": "yields",        # intent -> fact
@@ -44,8 +51,8 @@ DONE_STATES = ("done", "confirmed", "verified", "met")
 
 # Where a fact's content came from, declared by the worker that recorded it
 # (mirrors ARTEX's factSources). Empty/unknown is treated as inference.
-FACT_SOURCES = ("target_response", "tool_output", "third_party_intel",
-                "operator_input", "inference")
+FACT_SOURCES = ("target_response", "tool_output", "source_code",
+                "third_party_intel", "operator_input", "inference")
 
 # How the finding was proven. An executed proof outranks a static conclusion.
 PROOF_BASIS = ("executed-live", "executed-lab", "static-analysis")
@@ -163,6 +170,9 @@ def ws_paths(ws):
         "journal": os.path.join(root, "graph", "journal.jsonl"),
         "bb": os.path.join(root, "bb"),
         "secrets": os.path.join(root, "bb", "secrets"),
+        "pocs": os.path.join(root, "pocs"),
+        "poc_evidence": os.path.join(root, "evidence", "poc"),
+        "whitebox": os.path.join(root, "whitebox"),
     }
 
 
@@ -235,6 +245,199 @@ def node(st, nid):
     return st["nodes"].get(nid)
 
 
+
+def source_roots(st):
+    """Absolute source paths from the engagement record (may be empty)."""
+    out = []
+    for src in st.get("engagement", {}).get("sources", []):
+        p = src.get("path") if isinstance(src, dict) else ""
+        if p and os.path.isdir(p):
+            out.append(os.path.abspath(p))
+    return out
+
+
+def _scope_match(host, scope):
+    host = (host or "").lower().rstrip(".")
+    if not host:
+        return False
+    for entry in scope:
+        e = str(entry).strip().lower().rstrip(".")
+        if not e:
+            continue
+        if "://" in e:
+            e = (urlsplit(e).hostname or "").lower().rstrip(".")
+        if e.startswith("*."):
+            suffix = e[1:]
+            if host == e[2:] or host.endswith(suffix):
+                return True
+        elif host == e:
+            return True
+    return False
+
+
+def _asset_values(st, ids):
+    return [st["assets"].get(a, {}).get("value", "") for a in ids or []]
+
+
+def scope_problem(st, n):
+    """Return a blocker string when the finding's cited assets are out of scope."""
+    checked = []
+    for val in _asset_values(st, n.get("assets")):
+        v = (val or "").strip()
+        if not v:
+            continue
+        if "://" in v:
+            host = urlsplit(v).hostname or ""
+        elif re.match(r"^[A-Za-z0-9.-]+$", v):
+            host = v
+        else:
+            continue
+        checked.append(host)
+    if not checked:
+        return "no in-scope host asset cited"
+    if not any(_scope_match(h, st["engagement"].get("scope", [])) for h in checked):
+        return "asset host not in engagement.scope"
+    return ""
+
+
+def _norm_title(text):
+    return re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()
+
+
+def _endpoint_token(text):
+    m = re.search(r"(?:(?:GET|POST|PUT|PATCH|DELETE)\s+)?(/[A-Za-z0-9_{}:./-]+)", text or "")
+    return m.group(1).rstrip("/") if m else ""
+
+
+def duplicate_of(st, n):
+    """Exact duplicate rule: same class + same assets + same title/endpoint."""
+    cls = (n.get("cls") or "").strip().lower()
+    if not cls:
+        return ""
+    assets = set(n.get("assets") or [])
+    title = _norm_title(n.get("title"))
+    ep = _endpoint_token(n.get("title"))
+    for other in st["nodes"].values():
+        if other.get("id") == n.get("id") or other.get("type") != "finding":
+            continue
+        if other.get("status") == "rejected":
+            continue
+        if (other.get("cls") or "").strip().lower() != cls:
+            continue
+        if set(other.get("assets") or []) != assets:
+            continue
+        # The later finding is the duplicate; never block the original.
+        try:
+            if int(re.sub(r"\D", "", other["id"]) or 0) >= int(re.sub(r"\D", "", n["id"]) or 0):
+                continue
+        except (TypeError, ValueError):
+            pass
+        if _norm_title(other.get("title")) == title:
+            return other["id"]
+        if ep and _endpoint_token(other.get("title")) == ep:
+            return other["id"]
+    return ""
+
+
+def _exists_in_workspace(root, rel_path):
+    if not rel_path:
+        return False
+    p = rel_path if os.path.isabs(rel_path) else os.path.join(root, rel_path)
+    return os.path.isfile(p) and os.path.getsize(p) > 0
+
+
+def _poc_gate_blockers(st, root, n):
+    gate = n.get("poc_gate") or {}
+    out = []
+    if not gate.get("passed"):
+        out.append("poc gate not passed (write pocs/%s/poc.py and run poc-run)" % n.get("id"))
+        return out
+    poc_rel = n.get("poc") or ""
+    poc_path = poc_rel if os.path.isabs(poc_rel) else os.path.join(root, poc_rel)
+    if not os.path.isfile(poc_path):
+        out.append("poc script missing: %s" % poc_rel)
+    elif gate.get("script_sha256"):
+        import hashlib
+        try:
+            with open(poc_path, "rb") as fh:
+                cur = hashlib.sha256(fh.read()).hexdigest()
+        except OSError:
+            cur = ""
+        if cur != gate.get("script_sha256"):
+            out.append("poc script changed after the gate ran; rerun poc-run")
+    if not gate.get("attack_ok"):
+        out.append("poc attack run did not confirm")
+    if not gate.get("control_ok") or not gate.get("control_clean"):
+        out.append("poc control run was not clean")
+    for key, label in (("attack_evidence", "attack evidence"), ("control_evidence", "control evidence")):
+        if not _exists_in_workspace(root, gate.get(key)):
+            out.append("%s missing: %s" % (label, gate.get(key) or "(none)"))
+    return out
+
+
+def review_blockers(st, root, n):
+    """Everything that stops a finding from being verified or shipped."""
+    out = []
+    if n.get("status") == "rejected":
+        out.append("finding is marked rejected (false positive)")
+    if n.get("status") == "verified":
+        return out
+    sp = scope_problem(st, n)
+    if sp:
+        out.append(sp)
+    basis = (n.get("proof_basis") or "").strip()
+    if basis == "static-analysis":
+        out.append("proof-basis static-analysis is a lead, not a verified finding")
+    elif basis not in ("executed-live", "executed-lab"):
+        out.append("proof-basis must be executed-live or executed-lab (got %r)" % (basis or "none"))
+    if n.get("severity") in ("high", "critical") and not (n.get("measured") or "").strip():
+        out.append("high/critical finding has no measured impact")
+    if not (n.get("poc_steps") or []):
+        out.append("no --poc-step: the report cannot show a reader how to reproduce it")
+    if not (n.get("evidence") or []):
+        out.append("no evidence path cited")
+    else:
+        for ev in n.get("evidence") or []:
+            if not ev or "://" in ev or ev in st.get("nodes", {}) or ev in st.get("assets", {}):
+                continue
+            if not _exists_in_workspace(root, ev):
+                out.append("evidence file missing: %s" % ev)
+    out.extend(_poc_gate_blockers(st, root, n))
+    mode = st.get("engagement", {}).get("mode", "blackbox")
+    locs = n.get("code_locs") or []
+    if mode == "whitebox" and not locs:
+        out.append("whitebox finding has no --code-loc (path:line in the supplied source)")
+    roots = source_roots(st)
+    if locs and roots:
+        for loc in locs:
+            rel = str(loc).split(":", 1)[0]
+            if not any(os.path.isfile(os.path.join(r, rel)) for r in roots):
+                out.append("code location not found in source: %s" % loc)
+    dup = duplicate_of(st, n)
+    if dup:
+        out.append("duplicate of %s (same class + asset + endpoint/title); merge evidence" % dup)
+    return out
+
+
+def _add_asset_state(st, atype, value, parent, source, actor):
+    if atype not in ASSET_TYPES:
+        die("asset type must be one of: " + ", ".join(ASSET_TYPES))
+    for aid, av in st["assets"].items():
+        if av["type"] == atype and av["value"].lower() == value.lower():
+            if parent and parent not in av.get("parents", []):
+                av.setdefault("parents", []).append(parent)
+                add_edge(st, parent, aid, "contains", actor)
+            return aid, False
+    aid = next_id(st, "asset")
+    st["assets"][aid] = {
+        "id": aid, "type": atype, "value": value, "status": "known",
+        "parents": [parent] if parent else [], "source": source or "",
+        "actor": actor, "created": now(),
+    }
+    add_edge(st, parent, aid, "contains", actor)
+    return aid, True
+
+
 def satisfied(st, prereq_id):
     n = st["nodes"].get(prereq_id) or st["assets"].get(prereq_id)
     if n is None:
@@ -266,7 +469,8 @@ def cmd_init(a):
     if os.path.exists(p["state"]) and not a.force:
         die("workspace already initialised at %s (use --force to reset)" % p["root"])
     for d in (p["graph"], p["bb"], os.path.join(p["root"], "evidence", "raw"),
-              os.path.join(p["root"], "evidence", "parsed"), os.path.join(p["root"], "notes"),
+              os.path.join(p["root"], "evidence", "parsed"), p["pocs"], p["poc_evidence"],
+              p["whitebox"], os.path.join(p["root"], "notes"),
               os.path.join(p["root"], "reports")):
         os.makedirs(d, exist_ok=True)
     os.makedirs(p["secrets"], exist_ok=True)
@@ -274,6 +478,14 @@ def cmd_init(a):
     scope = [s.strip() for s in a.scope.split(",") if s.strip()]
     if not scope:
         die("--scope must list at least one in-scope asset")
+    sources = []
+    for raw in (getattr(a, "source", None) or []):
+        path = os.path.abspath(os.path.expanduser(raw))
+        sources.append({"label": os.path.basename(path.rstrip(os.sep)) or "source",
+                        "path": path, "scanned_at": "", "map": ""})
+    mode = getattr(a, "mode", None) or ("whitebox" if sources else "blackbox")
+    if mode not in ("blackbox", "graybox", "whitebox"):
+        die("--mode must be blackbox, graybox or whitebox")
     st = {
         "version": VERSION,
         "engagement": {
@@ -282,6 +494,10 @@ def cmd_init(a):
             "agents": a.agents,
             "round": 0,
             "created": now(),
+            "mode": mode,
+            "sources": sources,
+            "verification": {"require_poc": True, "require_control": True,
+                             "independent_verifier": True},
             "budget": {"rounds_max": a.rounds, "intents_per_worker": a.intents_per_worker},
         },
         "counters": {k: 0 for k in NODE_PREFIX},
@@ -294,9 +510,10 @@ def cmd_init(a):
     st["counters"]["asset"] = 0
     save(p, st)
     journal(p, st, a.actor or "coordinator", "init",
-            {"target": a.target, "scope": scope, "agents": a.agents})
-    print("initialised %s  target=%s  scope=%s  agents=%d"
-          % (p["root"], a.target, ",".join(scope), a.agents))
+            {"target": a.target, "scope": scope, "agents": a.agents, "mode": mode,
+             "sources": [x["path"] for x in sources]})
+    print("initialised %s  target=%s  scope=%s  agents=%d  mode=%s  sources=%d"
+          % (p["root"], a.target, ",".join(scope), a.agents, mode, len(sources)))
 
 
 def cmd_asset_add(a):
@@ -355,8 +572,8 @@ def fact_source_line(facts):
     if not counts:
         return "source: (none)"
     short = {"target_response": "target", "tool_output": "tool",
-             "third_party_intel": "intel", "operator_input": "operator",
-             "inference": "inferred"}
+             "source_code": "source", "third_party_intel": "intel",
+             "operator_input": "operator", "inference": "inferred"}
     return "source: " + ", ".join("%s %d" % (short.get(k, k), counts[k]) for k in sorted(counts))
 
 
@@ -526,6 +743,8 @@ def cmd_node_add(a):
                         "cvss_score": None, "cvss_band": "",
                         "poc_prereqs": list(a.poc_prereq or []),
                         "poc_steps": list(a.poc_step or []),
+                        "code_locs": list(getattr(a, "code_loc", None) or []),
+                        "poc": "", "poc_gate": None,
                         "amendments": []})
             if a.cvss_vector:
                 try:
@@ -554,6 +773,13 @@ def cmd_node_add(a):
                             out["cvss_score"] or 0.0))
         if a.severity in ("high", "critical") and not (a.poc_step or []):
             warns.append("no --poc-step, a reader cannot reproduce it")
+        if getattr(a, "code_loc", None):
+            roots = source_roots(read_state(a.workspace))
+            if roots:
+                for loc in a.code_loc:
+                    rel = str(loc).split(":", 1)[0]
+                    if not any(os.path.isfile(os.path.join(r, rel)) for r in roots):
+                        warns.append("code location not found in source: %s" % loc)
         if warns:
             print("%s %s (WARN: %s)" % (nid, a.severity, "; ".join(warns)))
             return
@@ -656,7 +882,14 @@ def finding_block(st, n):
     out.append("**Assets:** " + (", ".join(_asset_label(st, a) for a in n.get("assets", [])) or "TODO"))
     out.append("**Class:** " + (n.get("cls") or "TODO"))
     out.append("**State:** " + n.get("status", "") +
-               ("  (verified %s)" % n.get("verified_at", "") if n.get("verified") else "  (not verified)"))
+               ("  (verified %s by %s)" % (n.get("verified_at", ""), n.get("verified_by", "verifier"))
+                if n.get("verified") else "  (not verified)"))
+    if n.get("code_locs"):
+        out.append("**Code locations:** " + ", ".join("`%s`" % x for x in n["code_locs"]))
+    gate = n.get("poc_gate") or {}
+    if gate.get("passed"):
+        out.append("**POC gate:** passed (attack %s, control %s)" % (
+            gate.get("attack_evidence", "TODO"), gate.get("control_evidence", "TODO")))
     out.append("")
     out.append("#### Impact")
     out.append(n.get("impact") or "TODO: one sentence naming who can do what, to which data, at what scale.")
@@ -686,6 +919,20 @@ def finding_block(st, n):
     else:
         out.append("TODO: numbered steps. Each step says where to click or what to send, then what you should see.")
     out.append("")
+    if n.get("poc"):
+        out.append("#### Executable POC")
+        out.append("Script: `%s`" % n["poc"])
+        out.append("")
+        out.append("Run twice from the workspace root; attack must print `%s`, control must print `%s`:" %
+                   (poc_runner.MARK_ATTACK, poc_runner.MARK_CONTROL))
+        out.append("")
+        out.append("    python3 <script> --mode attack")
+        out.append("    python3 <script> --mode control")
+        out.append("")
+        if gate.get("attack_evidence"):
+            out.append("Automated gate output: attack `%s`, control `%s`." % (
+                gate.get("attack_evidence"), gate.get("control_evidence")))
+            out.append("")
     ev = n.get("evidence") or []
     out.append("**Evidence:** " + (", ".join("`%s`" % e for e in ev) if ev else "TODO: path to the saved request/response"))
     if n.get("repro"):
@@ -709,7 +956,8 @@ def cmd_show(a):
     print("title   : " + n.get("title", ""))
     for k in ("body", "done_when", "method", "skill", "priority", "impact",
               "measured", "proof_basis", "counterevidence", "cvss_vector",
-              "cvss_score", "cvss_band", "source", "confidence", "severity", "cls"):
+              "cvss_score", "cvss_band", "source", "confidence", "severity", "cls",
+              "poc", "poc_gate", "code_locs", "reject_reason"):
         v = n.get(k)
         if v not in (None, "", []):
             print("%-8s: %s" % (k[:8], v))
@@ -734,11 +982,15 @@ def cmd_render(a):
     findings = ([node(st, a.id)] if a.id else
                 [n for n in st["nodes"].values() if n["type"] == "finding"])
     findings = [n for n in findings if n]
+    if not getattr(a, "include_unverified", False):
+        findings = [n for n in findings if n.get("verified") or n.get("status") == "verified"]
     if not findings:
-        die("no finding to render")
+        die("no verified finding to render (use --include-unverified for drafts)")
+    findings = [n for n in findings if n.get("status") != "rejected"]
     findings.sort(key=lambda n: (-(n.get("cvss_score") or 0), n["id"]))
     head = ["# Finding drafts", "",
-            "Generated %s from graph/state.json." % now(),
+            "Generated %s from graph/state.json (%s findings)." % (
+                now(), "verified only" if not getattr(a, "include_unverified", False) else "including unverified"),
             "Every TODO below is a hole in the client pack: fill it before the report ships.",
             ""]
     body = []
@@ -761,20 +1013,280 @@ def cmd_verify(a):
             "(reusing the worker's file is not verification)")
     if not (a.repro or "").strip():
         die("verify needs --repro with the exact command you re-ran")
+    p = ws_paths(a.workspace)
+    root = p["root"]
 
     def fn(st):
         n = node(st, a.id)
         if not n or n["type"] != "finding":
             die("no finding %s" % a.id)
+        if n.get("status") == "rejected":
+            die("finding %s is rejected (false positive); it cannot be verified" % a.id)
+        if (n.get("actor") or "") == (a.actor or ""):
+            die("verifier must be independent of the worker that wrote the finding "
+                "(finding actor=%s, verify actor=%s)" % (n.get("actor"), a.actor))
+        ev_items = [x.strip() for x in (a.evidence or "").split(",") if x.strip()]
+        for ev in ev_items:
+            if not _exists_in_workspace(root, ev):
+                die("verify evidence missing or empty: %s" % ev)
+        blocks = review_blockers(st, root, n)
+        if blocks:
+            die("verify blocked: " + "; ".join(blocks))
+        gate = n.get("poc_gate") or {}
         n["verified"] = True
         n["verified_by"] = a.actor
         n["verified_at"] = now()
         n["status"] = "verified"
         n["repro"] = a.repro or ""
-        n["evidence"] = list(dict.fromkeys(n.get("evidence", []) + [x for x in (a.evidence or "").split(",") if x]))
-        return {"action": "finding.verify", "id": a.id}
+        extra = ev_items + [x for x in (gate.get("attack_evidence"), gate.get("control_evidence")) if x]
+        n["evidence"] = list(dict.fromkeys(n.get("evidence", []) + extra))
+        return {"action": "finding.verify", "id": a.id, "poc_gate": True}
     mutate(a.workspace, a.actor, fn)
-    print("%s verified" % a.id)
+    print("%s verified (POC gate passed)" % a.id)
+
+
+def cmd_review(a):
+    st = read_state(a.workspace)
+    root = ws_paths(a.workspace)["root"]
+    if a.id:
+        n = node(st, a.id)
+        if not n or n["type"] != "finding":
+            die("no finding %s" % a.id)
+        findings = [n]
+    else:
+        findings = [n for n in st["nodes"].values()
+                    if n["type"] == "finding" and (a.all or n.get("status") == "open")]
+    if not findings:
+        print("(no findings to review)")
+        return
+    blocked = 0
+    for n in sorted(findings, key=lambda x: int(re.sub(r"\D", "", x["id"]) or 0)):
+        blocks = review_blockers(st, root, n)
+        if blocks:
+            blocked += 1
+            print("%s BLOCKED: %s" % (n["id"], "; ".join(blocks)))
+        else:
+            print("%s READY: %s" % (n["id"], n.get("title", "")))
+    if a.strict and blocked:
+        sys.exit(2)
+
+
+def cmd_reject(a):
+    if not (a.reason or "").strip():
+        die("reject needs --reason (why this candidate is a false positive)")
+    def fn(st):
+        n = node(st, a.id)
+        if not n or n["type"] != "finding":
+            die("no finding %s" % a.id)
+        if n.get("verified") and not a.force:
+            die("finding %s is already verified; use --force only to retract a bad verification" % a.id)
+        n["status"] = "rejected"
+        n["rejected"] = True
+        n["rejected_at"] = now()
+        n["rejected_by"] = a.actor
+        n["reject_reason"] = a.reason
+        return {"action": "finding.reject", "id": a.id, "reason": a.reason}
+    out = mutate(a.workspace, a.actor, fn)
+    print("%s rejected: %s" % (out["id"], out["reason"]))
+
+
+def _parse_env_items(items, label):
+    out = {}
+    for item in items or []:
+        if "=" not in item:
+            die("--%s must be KEY=VALUE (got %r)" % (label, item))
+        k, v = item.split("=", 1)
+        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", k):
+            die("--%s name is not a shell identifier: %r" % (label, k))
+        if label == "env" and re.search(r"TOKEN|PASS|SECRET|KEY|COOKIE", k, re.I):
+            die("--env %s looks secret; use --secret-env %s=bb/secrets/<file>" % (k, k))
+        out[k] = v
+    return out
+
+
+def cmd_poc_run(a):
+    p = ws_paths(a.workspace)
+    root = p["root"]
+    st = read_state(a.workspace)
+    n = node(st, a.id)
+    if not n or n["type"] != "finding":
+        die("no finding %s" % a.id)
+    if n.get("status") == "rejected":
+        die("finding %s is rejected (false positive); not running a PoC for it" % a.id)
+    script = a.script if os.path.isabs(a.script) else os.path.join(root, a.script)
+    script = os.path.abspath(script)
+    if not (script == root or script.startswith(root + os.sep)):
+        die("poc script must live inside the workspace (%s)" % root)
+    extra_env = _parse_env_items(a.env, "env")
+    secret_env = _parse_env_items(a.secret_env, "secret-env")
+    for name, ref in secret_env.items():
+        path = ref if os.path.isabs(ref) else os.path.join(root, ref)
+        if not os.path.isfile(path):
+            die("--secret-env %s points at an unreadable file: %s" % (name, ref))
+    errors, warnings, header = poc_runner.lint_poc(script, a.id)
+    for w in warnings:
+        print("WARN: " + w)
+    if errors:
+        print("REFUSED: poc lint failed: " + "; ".join(errors), file=sys.stderr)
+        sys.exit(2)
+    attack = poc_runner.run_poc(script, "attack", root, a.id, timeout=a.timeout,
+                                extra_env=extra_env, secret_env=secret_env,
+                                script_display=os.path.relpath(script, root))
+    control = poc_runner.run_poc(script, "control", root, a.id, timeout=a.timeout,
+                                 extra_env=extra_env, secret_env=secret_env,
+                                 script_display=os.path.relpath(script, root))
+    attack_ev = poc_runner.write_evidence(root, a.id, attack)
+    control_ev = poc_runner.write_evidence(root, a.id, control)
+    passed = bool(attack["ok"] and control["ok"])
+    rel_script = os.path.relpath(script, root)
+
+    def fn(state):
+        f = node(state, a.id)
+        if not f or f["type"] != "finding":
+            die("no finding %s" % a.id)
+        f["poc"] = rel_script
+        f["poc_gate"] = {
+            "passed": passed,
+            "script_sha256": attack["sha256"],
+            "attack_ok": attack["ok"], "control_ok": control["ok"],
+            "control_clean": control["ok"],
+            "attack_why": attack["why"], "control_why": control["why"],
+            "attack_exit": attack["exit"], "control_exit": control["exit"],
+            "attack_evidence": attack_ev, "control_evidence": control_ev,
+            "checked_at": now(), "checked_by": a.actor,
+            "timeout": a.timeout,
+            "env_keys": sorted(extra_env.keys()),
+            "secret_env_names": sorted(secret_env.keys()),
+            "header": header,
+        }
+        return {"action": "finding.poc_run", "id": a.id, "passed": passed}
+    mutate(a.workspace, a.actor, fn)
+    if passed:
+        print("POC PASS %s  attack=%s  control=%s" % (a.id, attack_ev, control_ev))
+        return
+    print("POC FAIL %s  attack: %s  control: %s" % (a.id, attack["why"], control["why"]))
+    sys.exit(2)
+
+
+def cmd_whitebox(a):
+    p = ws_paths(a.workspace)
+    root = p["root"]
+    if a.wb_cmd == "list":
+        st = read_state(a.workspace)
+        e = st["engagement"]
+        print("mode: %s | sources: %d" % (e.get("mode", "blackbox"), len(e.get("sources", []))))
+        for src in e.get("sources", []):
+            print("  %-12s %s  scanned=%s  map=%s" % (
+                src.get("label", ""), src.get("path", ""), src.get("scanned_at") or "-", src.get("map") or "-"))
+        return
+    if a.wb_cmd in ("candidates", "show"):
+        st = read_state(a.workspace)
+        sources = st["engagement"].get("sources", [])
+        if not sources:
+            die("no source map yet; run whitebox scan --path DIR")
+        chosen = None
+        if getattr(a, "label", None):
+            chosen = next((x for x in sources if x.get("label") == a.label), None)
+        if chosen is None:
+            chosen = sources[-1]
+        map_rel = chosen.get("map") or ""
+        map_path = map_rel if os.path.isabs(map_rel) else os.path.join(root, map_rel)
+        if not os.path.isfile(map_path):
+            die("source map file missing: %s" % map_path)
+        if a.wb_cmd == "show":
+            md = map_path[:-5] + ".md" if map_path.endswith(".json") else map_path
+            def _read(path):
+                with open(path, encoding="utf-8") as fh:
+                    return fh.read()
+            if getattr(a, "json", False):
+                print(_read(map_path))
+            elif os.path.isfile(md):
+                print(_read(md))
+            else:
+                print(_read(map_path))
+            return
+        with open(map_path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        cands = data.get("candidates", [])
+        limit = getattr(a, "limit", 40) or 40
+        for c in cands[:limit]:
+            print("p%-3d %-15s %-18s %s:%d  %s" % (
+                c.get("priority", 0), c.get("kind", ""), c.get("route") or "-",
+                c.get("file", ""), c.get("line", 0), (c.get("excerpt") or "")[:100]))
+        if not cands:
+            print("(no candidates)")
+        return
+    # scan
+    path = os.path.abspath(os.path.expanduser(a.path))
+    if not os.path.isdir(path):
+        die("source path is not a directory: %s" % path)
+    label = a.label or os.path.basename(path.rstrip(os.sep)) or "source"
+    safe_label = re.sub(r"[^A-Za-z0-9_.-]", "_", label)
+    result = whitebox_map.scan_source(path, label=label)
+    outdir = os.path.join(root, "whitebox", safe_label)
+    js, md = whitebox_map.write_map(result, outdir)
+    map_rel = os.path.relpath(js, root)
+    now_ts = now()
+
+    def fn(st):
+        eng = st["engagement"]
+        sources = eng.setdefault("sources", [])
+        summary = {
+            "label": label, "path": path, "scanned_at": now_ts, "map": map_rel,
+            "files": result["files_scanned"], "routes": result["totals"]["routes"],
+            "sinks": result["totals"]["sinks"], "secrets": result["totals"]["secrets"],
+            "dependencies": result["totals"]["dependencies"],
+            "candidates": result["totals"]["candidates"],
+        }
+        replaced = False
+        for i, src in enumerate(sources):
+            if src.get("label") == label or src.get("path") == path:
+                sources[i] = summary
+                replaced = True
+                break
+        if not replaced:
+            sources.append(summary)
+        if eng.get("mode") in (None, "", "blackbox"):
+            eng["mode"] = "whitebox"
+        ids = {}
+        if a.import_graph:
+            source_id, _ = _add_asset_state(st, "source", label, None,
+                                            "whitebox:" + map_rel, a.actor)
+            ids["source"] = source_id
+            route_n = 0
+            for r in result["routes"][:500]:
+                val = "%s %s" % (r.get("method", "ANY"), r.get("path", ""))
+                if not r.get("path"):
+                    continue
+                _add_asset_state(st, "route", val, source_id,
+                                 "whitebox:%s:%d" % (r["file"], r["line"]), a.actor)
+                route_n += 1
+            fid = next_id(st, "fact")
+            st["nodes"][fid] = {
+                "id": fid, "type": "fact", "status": "confirmed",
+                "title": "Source map %s: %d files, %d routes, %d sinks, %d deps" % (
+                    label, result["files_scanned"], result["totals"]["routes"],
+                    result["totals"]["sinks"], result["totals"]["dependencies"]),
+                "body": "Static source inventory. Leads only; each finding still needs a live "
+                        "PoC and a clean control run. Top leads: " + "; ".join(
+                            "%s %s" % (c["kind"], c["file"]) for c in result["candidates"][:5]),
+                "assets": [source_id], "evidence": [map_rel],
+                "source": "source_code", "confidence": 0.9,
+                "actor": a.actor, "created": now_ts,
+            }
+            add_edge(st, source_id, fid, "yields", a.actor)
+            ids["fact"] = fid
+            ids["routes"] = route_n
+        return {"action": "whitebox.scan", "label": label, "ids": ids}
+
+    out = mutate(a.workspace, a.actor, fn)
+    t = result["totals"]
+    print("whitebox %s: %d files, %d routes, %d sinks, %d secrets, %d deps, %d candidates" % (
+        label, result["files_scanned"], t["routes"], t["sinks"], t["secrets"],
+        t["dependencies"], t["candidates"]))
+    print("map: %s" % map_rel)
+    if out.get("ids"):
+        print("imported: " + ", ".join("%s=%s" % (k, v) for k, v in out["ids"].items()))
 
 
 def cmd_bb_post(a):
@@ -826,12 +1338,18 @@ def cmd_status(a):
     pct = (100.0 * len(cov) / len(inscope)) if inscope else 0.0
     fails = [n for n in by("intent") if n["status"] == "failed"]
     print("ROUND %s | agents %s | target %s" % (e.get("round"), e.get("agents"), e.get("target")))
+    srcs = e.get("sources", [])
+    pocs_ok = [n for n in by("finding") if (n.get("poc_gate") or {}).get("passed")]
+    print("mode     : %s | sources %d | poc gates passed %d" % (
+        e.get("mode", "blackbox"), len(srcs), len(pocs_ok)))
     print("goals    : %d met / %d total" % (len(by("goal", "met")), len(by("goal"))))
     print("intents  : frontier %d | claimed %d | done %d | failed %d | parked %d"
           % (len(frontier(st)), len(by("intent", "claimed")), len(by("intent", "done")),
              len(fails), len(by("intent", "parked"))))
     print("facts    : %d | %s" % (len(by("fact")), fact_source_line(by("fact"))))
-    print("findings : %d open | %d verified" % (len(by("finding", "open")), len(by("finding", "verified"))))
+    print("findings : %d open | %d verified | %d rejected" % (
+        len(by("finding", "open")), len(by("finding", "verified")),
+        len([n for n in by("finding") if n.get("status") == "rejected"])))
     print("assets   : %d | tested %.0f%% (%d/%d)" % (len(inscope), pct, len(cov), len(inscope)))
     gaps = coverage_gaps(st)
     print("coverage : ledger %d rows | %d gaps" % (len(coverage_rows(st)), len(gaps)))
@@ -948,6 +1466,25 @@ def cmd_validate(a):
                     if n.get("verified") and not n.get("poc_steps"):
                         warns.append("finding %s verified without --poc-step: the report cannot "
                                      "show a reader how to reproduce it" % n["id"])
+                    if n.get("verified"):
+                        gate = n.get("poc_gate") or {}
+                        for b in _poc_gate_blockers(st, p["root"], n):
+                            warns.append("finding %s verified but %s" % (n["id"], b))
+                        if (n.get("proof_basis") or "") not in ("executed-live", "executed-lab"):
+                            warns.append("finding %s verified with proof-basis %r" %
+                                         (n["id"], n.get("proof_basis") or "none"))
+                        if (n.get("actor") or "") == (n.get("verified_by") or ""):
+                            warns.append("finding %s was self-verified by %s" %
+                                         (n["id"], n.get("actor")))
+                    if n.get("status") == "rejected" and not n.get("reject_reason"):
+                        warns.append("finding %s rejected without a reason" % n["id"])
+                    for loc in n.get("code_locs") or []:
+                        roots = source_roots(st)
+                        rel = str(loc).split(":", 1)[0]
+                        if roots and not any(os.path.isfile(os.path.join(r, rel)) for r in roots):
+                            warns.append("finding %s cites missing code location %s" % (n["id"], loc))
+                    if st.get("engagement", {}).get("mode") == "whitebox" and n.get("verified") and not n.get("code_locs"):
+                        warns.append("whitebox finding %s verified without a code location" % n["id"])
                 if n["type"] == "goal" and n["status"] == "met" and not n.get("evidence"):
                     warns.append("goal %s met without evidence" % n["id"])
             for cid, kind in coverage_gaps(st):
@@ -960,7 +1497,16 @@ def cmd_validate(a):
                     ref = os.path.join(p["root"], ref)
                 if ref and not os.path.exists(ref):
                     warns.append("credential %s value_ref missing: %s" % (r["id"], ref))
-    for d in ("graph", "bb", "bb/secrets", "evidence/raw", "notes", "reports"):
+    if os.path.exists(p["state"]):
+        try:
+            st_src = load(p)
+            for src in st_src.get("engagement", {}).get("sources", []):
+                if src.get("path") and not os.path.isdir(src["path"]):
+                    warns.append("source path missing: %s" % src["path"])
+        except Exception:
+            pass
+    for d in ("graph", "bb", "bb/secrets", "evidence/raw", "notes", "reports",
+              "pocs", "evidence/poc", "whitebox"):
         if not os.path.isdir(os.path.join(p["root"], d)):
             errs.append("missing dir " + d)
     mode = os.stat(p["secrets"]).st_mode & 0o777 if os.path.isdir(p["secrets"]) else 0
@@ -993,6 +1539,10 @@ def main():
     sp.add_argument("--agents", type=int, default=3)
     sp.add_argument("--rounds", type=int, default=8)
     sp.add_argument("--intents-per-worker", type=int, default=4, dest="intents_per_worker")
+    sp.add_argument("--source", action="append", default=[],
+                    help="repeatable: source tree for whitebox/graybox testing")
+    sp.add_argument("--mode", choices=["blackbox", "graybox", "whitebox"],
+                    help="testing mode (default: whitebox when --source is given, else blackbox)")
     sp.add_argument("--force", action="store_true")
     sp.set_defaults(fn=cmd_init)
 
@@ -1077,6 +1627,8 @@ def main():
     sp.add_argument("--poc-step", dest="poc_step", action="append", default=[],
                     help="finding only: repeatable; one numbered reproduction step per flag, "
                          "each ending in the observation it should produce")
+    sp.add_argument("--code-loc", dest="code_loc", action="append", default=[],
+                    help="finding only: repeatable path:line in supplied source (whitebox)")
     sp.set_defaults(fn=cmd_node_add)
 
     sp = sub.add_parser("show", help="print every field of one node")
@@ -1085,8 +1637,10 @@ def main():
     sp.set_defaults(fn=cmd_show)
 
     sp = sub.add_parser("render", help="render findings as client-pack markdown")
-    sp.add_argument("--id", help="one finding; omit for all")
+    sp.add_argument("--id", help="one finding; omit for all verified findings")
     sp.add_argument("--out", help="write here (relative to the workspace) instead of stdout")
+    sp.add_argument("--include-unverified", dest="include_unverified", action="store_true",
+                    help="draft mode: include unverified/rejected? rejected never included")
     sp.set_defaults(fn=cmd_render)
 
     sp = sub.add_parser("coverage", help="record what was examined per risk class (incl. negative)")
@@ -1103,7 +1657,50 @@ def main():
     csub.add_parser("list")
     sp.set_defaults(fn=cmd_coverage)
 
-    sp = sub.add_parser("verify", help="mark a finding verified (verifier only)")
+    sp = sub.add_parser("review", help="list blockers before a finding can be verified")
+    sp.add_argument("--id", help="one finding; omit for all open findings")
+    sp.add_argument("--all", action="store_true", help="include verified findings too")
+    sp.add_argument("--strict", action="store_true", help="exit 2 if any finding is blocked")
+    sp.set_defaults(fn=cmd_review)
+
+    sp = sub.add_parser("poc-run", help="lint and execute a PoC twice (attack + control)")
+    sp.add_argument("--id", required=True)
+    sp.add_argument("--script", required=True, help="poc script inside the workspace (pocs/dN/poc.py)")
+    sp.add_argument("--timeout", type=int, default=60)
+    sp.add_argument("--env", action="append", default=[], help="repeatable KEY=VALUE non-secret setting")
+    sp.add_argument("--secret-env", dest="secret_env", action="append", default=[],
+                    help="repeatable NAME=bb/secrets/file; value is passed via env, never logged")
+    sp.add_argument("--actor", default="verifier")
+    sp.set_defaults(fn=cmd_poc_run)
+
+    sp = sub.add_parser("reject", help="mark a candidate as a false positive")
+    sp.add_argument("--id", required=True)
+    sp.add_argument("--reason", required=True)
+    sp.add_argument("--force", action="store_true", help="retract an already verified finding")
+    sp.add_argument("--actor", default="verifier")
+    sp.set_defaults(fn=cmd_reject)
+
+    sp = sub.add_parser("whitebox", help="map supplied source and drive whitebox candidates")
+    wsub = sp.add_subparsers(dest="wb_cmd", required=True)
+    w = wsub.add_parser("scan", help="scan a source tree into whitebox/<label>/source-map.{json,md}")
+    w.add_argument("--path", required=True, help="source directory or repository root")
+    w.add_argument("--label", help="label for this source tree")
+    w.add_argument("--no-import", dest="import_graph", action="store_false", default=True,
+                   help="write the map only; do not add source/route assets and a summary fact")
+    w.add_argument("--actor", default="coordinator")
+    w = wsub.add_parser("list", help="show recorded source trees and map summaries")
+    w.add_argument("--actor", default="coordinator")
+    w = wsub.add_parser("candidates", help="print ranked static leads from the latest map")
+    w.add_argument("--label", help="source label (default: latest)")
+    w.add_argument("--limit", type=int, default=40)
+    w.add_argument("--actor", default="coordinator")
+    w = wsub.add_parser("show", help="print the source map markdown (or JSON with --json)")
+    w.add_argument("--label", help="source label (default: latest)")
+    w.add_argument("--json", action="store_true")
+    w.add_argument("--actor", default="coordinator")
+    sp.set_defaults(fn=cmd_whitebox)
+
+    sp = sub.add_parser("verify", help="mark a finding verified after the POC gate passes")
     sp.add_argument("--id", required=True)
     sp.add_argument("--evidence")
     sp.add_argument("--repro")

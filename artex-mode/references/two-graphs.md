@@ -14,6 +14,8 @@ Node types and containment:
           service  443/https
             endpoint https://api.acme.test/v1/users
               app     acme-portal (optional label)
+            source  /path/to/supplied/app        (whitebox tree)
+              route GET /v1/users/{id}          (imported from source map)
 
 Rules:
 
@@ -118,7 +120,7 @@ touched.
     ROUND 2 | agents 3 | target acme.test
     goals    : 1 met / 2 total
     intents  : frontier 4 | claimed 1 | done 7 | failed 3 | parked 2
-    facts    : 12 | source: target 6, tool 3, intel 1, inferred 2
+    facts    : 12 | source: target 6, tool 3, source 1, intel 1, inferred 2
     findings : 2 open | 1 verified
     assets   : 14 | tested 43% (6/14)
     coverage : ledger 9 rows | 1 gaps

@@ -13,6 +13,7 @@ holds the same workspace. Assume it is writing at the same time.
     scripts/artex_graph.py --workspace WS status
     scripts/artex_graph.py --workspace WS bb
     scripts/artex_graph.py --workspace WS frontier
+    # whitebox: also read whitebox candidates / source-map.md before choosing
 
 3. Claim exactly one intent:
 
@@ -72,6 +73,9 @@ independent. Write the delta, never a restatement of a fact that already exists.
 `operator_input`, `inference`. Say which one it is; a version banner from a
 scanner is not a target response, and only observed target data can carry a goal.
 
+In whitebox mode read the cited file:line first, then prove reachability against
+the live target; add `--code-loc path:line` (repeatable) to every finding.
+
 Findings are claims, not trophies:
 
     scripts/artex_graph.py --workspace WS add --type finding \
@@ -88,16 +92,19 @@ Findings are claims, not trophies:
       --evidence workers/w2/raw/w2_bola_a.txt,workers/w2/raw/w2_bola_b.txt \
       --actor w2
 
-`--measured`, `--cvss-vector` and the POC flags are not decoration. A High or
-Critical without a number is flagged at write time; without a vector the score
-cannot be computed; without steps the verifier cannot reproduce it and the report
-has nothing a reader can follow. The CLI computes the score from the vector and
-tells you when the severity disagrees with it, so fix the evidence, not the label.
-Write the steps for someone who does not do security: where to click or what to
-send, then what they should see. The verifier, not you, sets `verified`. Write
-`--confidence` honestly; 0.9 means you reproduced it twice. If a claim turns out
-to be smaller than you wrote it, `amend --id dN` corrects it; never add a second
-finding to soften the first.
+`--measured`, `--cvss-vector`, `--code-loc` and the POC flags are not
+decoration. A High or Critical without a number is flagged at write time;
+without a vector the score cannot be computed; without steps and a source
+location (whitebox) the verifier cannot reproduce it. The CLI computes the score
+from the vector and tells you when the severity disagrees with it, so fix the
+evidence, not the label. Write the steps for someone who does not do security:
+where to click or what to send, then what they should see. The PoC Verifier, not
+you, writes the executable script under `pocs/dN/`, runs the attack/control gate
+and sets `verified`; you only leave the finding `open`. Write `--confidence`
+honestly; 0.9 means you reproduced it twice. If a claim turns out to be smaller
+than you wrote it, `amend --id dN` corrects it; never add a second finding to
+soften the first. If you cannot reproduce the effect at all, say so in your
+return so the coordinator rejects it; do not file a speculative finding.
 
 Record what you tested even when nothing came back, or the report will read as
 a clean surface it never tested:

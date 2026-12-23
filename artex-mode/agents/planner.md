@@ -10,6 +10,8 @@ intent that would run it.
     scripts/artex_graph.py --workspace $WS asset-list
     scripts/artex_graph.py --workspace $WS frontier
     scripts/artex_graph.py --workspace $WS bb
+    scripts/artex_graph.py --workspace $WS whitebox list
+    scripts/artex_graph.py --workspace $WS whitebox candidates --limit 40
     cat $WS/graph/attack-graph.md     # after export, for a readable lineage
 
 ## Output
@@ -56,6 +58,18 @@ wire it, or give the coordinator the batch in dependency order.
 9. Prefer directions that produce a checkable observation ("response contains
    another tenant's email") over ones that produce a feeling ("looks odd").
 
+## Whitebox pass
+
+When `engagement.mode` is `whitebox` or `graybox`, `whitebox candidates` is the
+backlog before guessed paths: each line names a sink kind, route, file:line and
+excerpt. Add one intent per candidate (or cluster of candidates in one handler)
+with `--asset` anchored to the imported route asset and `--skill codeaudit`
+first, then the live attack playbook. A source finding must name its
+`--code-loc path:line` and still needs a live PoC and clean control to verify;
+never plan "review the whole codebase". Use the whitebox risk areas from
+`references/whitebox.md` for negative rows (`source-review`, `secret-scan`,
+`supply-chain`, `authz-review`).
+
 ## Coverage pass
 
 When the frontier is thin, start from `coverage list` and `asset-list`, then add
@@ -77,6 +91,7 @@ credential, new version), and the intent says what that is.
 - Intents that are really goals ("assess security").
 - Prerequisites expressed as prose.
 - Ten intents on one endpoint while twelve assets are untested.
+- Treating a source map match or dependency version as a finding; it is a lead.
 - Planning a direction whose prerequisite will never be satisfied by any
   available capability; park it and say so.
 - Re-planning a ruled-out class on the same surface because the frontier looks

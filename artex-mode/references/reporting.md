@@ -68,6 +68,38 @@ Typical starting vectors, to be adjusted to the evidence, never copied blind:
 | Unauthenticated info disclosure | `AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N` | 7.5 High |
 | Self-only IDOR | `AV:N/AC:L/PR:L/UI:N/S:U/C:L/I:N/A:N` | 4.3 Medium |
 
+- Do not raise a finding's severity to match the band of a vector you chose; the
+  band follows the demonstrated impact. If the only demonstrated effect is
+  low-yield (an absolute server path, a version string), set the honest vector
+  or record it as a coverage row instead of a standalone finding.
+
+Version match is a lead, not a severity. A CVE range hit with no reproduced
+exploit is High at most, never Critical: keep the computed CVSS, put the
+precondition in the Impact sentence, and amend the graph row instead of shipping
+the inflated band.
+
+    python3 <skill>/scripts/artex_graph.py --workspace WS amend --id dN \
+      --severity high --impact "<honest sentence with the precondition>" \
+      --note "version match only; no exploit attempted" --actor coordinator
+
+Run `status` after the amend: the Critical count drops and every Critical/High is
+still verified with its fresh evidence. A finding that needs a mechanism proof
+you did not run belongs at the severity the evidence supports, not the one the
+CVE record suggests.
+
+Typical starting vectors, to be adjusted to the evidence, never copied blind:
+
+| Class | Vector | Score |
+|---|---|---|
+| Unauthenticated RCE | `AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H` | 9.8 Critical |
+| Authenticated RCE | `AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H` | 8.8 High |
+| Cross-tenant read (BOLA) | `AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N` | 8.1 High |
+| Auth bypass to any account | `AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N` | 9.1 Critical |
+| Stored XSS, admin session | `AV:N/AC:L/PR:L/UI:N/S:C/C:L/I:L/A:N` | 6.4 Medium |
+| Reflected XSS | `AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N` | 6.1 Medium |
+| Unauthenticated info disclosure | `AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N` | 7.5 High |
+| Self-only IDOR | `AV:N/AC:L/PR:L/UI:N/S:U/C:L/I:N/A:N` | 4.3 Medium |
+
 ## Impact
 
 Impact is one sentence with four parts, in this order: who, can do what, to which
@@ -97,7 +129,15 @@ Every finding also carries the measured line, which is the impact in numbers:
 
 The POC is the part clients actually use, and the part most reports fail. The
 standard: a competent person with no security background, given only the steps
-and the prerequisites, reproduces the issue and sees the same result.
+and the prerequisites, reproduces the issue and sees the same result. Every
+reported finding also carries the client-runnable script produced by the PoC
+Verifier (`pocs/dN/poc.py`) and the harness gate transcripts
+(`evidence/poc/dN_attack_*.txt`, `dN_control_*.txt`). The script is the same
+mechanism run twice: attack prints `POC-CONFIRMED`, control prints
+`POC-CONTROL-CLEAN`. A finding without a passing gate and an independent replay
+is not verified and does not enter the Findings section; `render` refuses to
+include it unless `--include-unverified` is used for a draft. Full contract:
+`references/poc.md`.
 
 Structure, always:
 
@@ -169,10 +209,12 @@ TODO before the report ships.
     Impact                    the four-part sentence above
     Measured impact           number with denominator, and what the defense blocked
     Proof basis               executed-live | executed-lab | static-analysis
+    Code locations            path:line (whitebox; required in whitebox mode)
     Counterevidence           what was tested and did not work
     Prerequisites             numbered
     Steps to reproduce        numbered, each with its observation
     Expected result           final screen or response
+    Executable POC            pocs/dN/poc.py + attack/control transcripts
     Evidence                  request/response excerpts + workspace path, redacted
     Remediation               numbered, per component, server-side check named
     Reference                 CWE, vendor advisory, framework documentation
@@ -226,12 +268,81 @@ reproduction command from the finding's `repro` field and the port from its
 title or `repro`, not a guess.
 
 Build it with python-docx from `graph/state.json` and the host map, mapping
-severities so no Medium/Low rows enter the findings table. The template's cover
+severities so no Medium/Low rows enter the findings table. Sanitize raw banner
+bytes before `add_run`: lxml raises ValueError on C0 control characters (keep
+only tab/LF/CR), so strip with a regex after reading evidence. The template's cover
 art is not reproduced unless the template package is used as the base; say so
 when delivering. After generating, run `docx_validate.py` and assert the counts
 findings-table rows, scoped-IP rows and one reproduction command per finding
 match the graph. `verify` appends its artifact to the finding's evidence list;
 dedupe evidence paths when rendering so the same file is not listed twice.
+
+## HTML report deliverable
+
+When the operator asks for a report "as HTML" (commonly "all findings, versions
+and misconfigurations"), generate one self-contained file `reports/report.html`
+from `graph/state.json` with a builder script kept in `WS/bin/` so the report can
+be regenerated after the next round. `templates/html-report-builder.py` is the
+starter (inline CSS, no external assets, print-friendly). Sections, in order:
+
+    Hero              title, client, target, scope, testing window (UTC), generated time, classification
+    Nav               anchor links (sticky)
+    Executive summary severity stat cards (Critical/High/Medium/Low/Info/Verified) then 3 short paragraphs:
+                      what was tested, worst issue, best next step
+    Findings summary  F-0x, graph id (dN), title, severity badge, CVSS score, asset
+    Findings detail   one card per verified finding: meta table (asset, class, CVSS score + vector, proof basis),
+                      description, impact, measured impact, counterevidence, prerequisites, steps,
+                      remediation, references, evidence paths inside <details>
+    Exposed services  every open port: IP, host, port, service/version, exposure notes (from the port-scan fact)
+    Versions and advisories  host, component, version observed, advisory status. The status column must
+                      distinguish patched, in-range-but-needs-auth, version-undisclosed and probe-negative.
+                      An unresolved Critical/High advisory (KEV, build hidden) gets its own callout: CVE, CVSS,
+                      affected branches, why applicability is unresolved, the on-box command that settles it.
+    Misconfigurations notable non-finding items (public API docs, tokens in localStorage, public source maps,
+                      internal hostnames in mail banners) each one line
+    Coverage and limits  ledger totals by outcome, per-class table, not tested, cleanup proof
+    Footer            graph counts + builder path
+
+Content rules:
+
+- Main cards carry only `verified` findings. A version-match lead with no
+executed PoC stays in the version table or a "needs internal verification"
+callout; never give it a finding card just because a CVE is famous. Saying
+"applicability unresolved" is the honest line and is what a CISO can act on.
+- "All versions / misconfigurations" asks cover both layers: the services table
+(what is exposed) and the component/version table with advisory status. Do not
+ship CVSS cards alone.
+- Escape every graph string with `html.escape`. After building, grep the HTML for
+secret patterns (`eyJ`, `_dwvps_`, `cf_clearance=`, `ticket=`, `Bearer` plus a
+long token) and expect zero hits; live console tickets/tokens stay in
+`workers/wN/raw/` and never enter the narrative dicts.
+- CVSS: the badge column shows the band and "CVSS 5.3" only; the full vector
+lives in a meta-table row so it can wrap. Info items show "Informational" and
+no vector.
+- If a round is still running at build time, say so in the executive summary and
+footer (report generated at T, rescan in progress) and regenerate when it lands.
+- Counts quoted in the prose (facts, completed intents, dead ends, assets tested,
+coverage rows) are f-string variables read from `graph/state.json`, never typed
+numbers: the report is rebuilt after each round and typed counts go stale
+silently. Reword round-status sentences ("rescan in progress") in the builder,
+never in the generated HTML.
+
+Layout pitfalls (both verified in the browser, each costs a retry):
+
+- A sticky nav covers the heading of every anchor jump (`report.html#F-01` opens
+with the title clipped under the nav). Add `[id]{scroll-margin-top:100px}`.
+- A `white-space:nowrap` side column holding the full CVSS vector shrinks the
+adjacent flex title column to ~100 px and wraps the heading one word per line.
+Put only the score in the side column, move the vector to a `<tr><th>CVSS</th>`
+row, and give the first flex child `flex:1;min-width:0`.
+
+Verify before delivery, not after: open `file://<abs>/reports/report.html` in
+browser_exec, assert `document.querySelectorAll('.finding').length` equals the
+finding count, check `#F-01.getBoundingClientRect().top` is about 100 when
+loaded with `#F-01`, then scroll and `capture_screenshot()` into
+`vision_analyze` for a clipped/wrapped-column check (each screenshot overwrites
+the same path, so capture after every scroll). Fix in the builder and re-run;
+never hand-edit the generated HTML.
 
 ## Evidence standards
 
@@ -250,7 +361,37 @@ dedupe evidence paths when rendering so the same file is not listed twice.
 `verified` findings go in the Findings section. Everything else lives in
 `Appendix A` with the exact missing step: "worker observed a 200 with another
 user's email, but the second account was created in the same tenant; cross-tenant
-read not proven".
+read not proven". Rejected false positives (control also confirmed, no live
+effect, static-only, duplicate) are not in Findings or Appendix A; the coverage
+ledger says the class was tested. `render` defaults to verified only.
+
+This separation is the report's credibility. A client who finds one overstated
+item stops trusting the rest.
+
+### Coordinator verification round-trip
+
+For each finding a worker raises, write the fresh artifact under
+`evidence/verify-<date>/<id>_<what>.txt` (banner bytes, TLS response, HTTP
+headers with title, DNS reply), re-run the decisive command from a clean shell,
+then record it:
+
+    python3 <skill>/scripts/artex_graph.py --workspace WS verify --id dN \
+      --evidence evidence/verify-<date>/dN_x.txt \
+      --repro "<exact one-line command>" --actor coordinator
+
+`verify` appends the path to the finding's evidence list. If a WAF or Imunify360
+challenge hides the port the worker used, prove the same panel through another
+port it serves (2087 WHM, 2096 Webmail) and cite which port answered. A claim
+that does not reproduce stays `open` and belongs in Appendix A, not the findings
+list.
+
+When the mechanism needs a disposable object on a live target (a temporary bot,
+uploaded file, registered server or account), create a uniquely named one,
+capture creation, execution and cleanup (delete plus GET 404 or list empty) in
+the fresh artifacts, and cite the cleanup proof with the finding. The decode of
+a reply from a UI-style API may use non-obvious role names; read the JSON shape
+before parsing, and never treat a chat reply as proof when the underlying tool
+or server response is the artifact that settles it.
 
 This separation is the report's credibility. A client who finds one overstated
 item stops trusting the rest.
@@ -296,9 +437,11 @@ precondition buried in the description, jargon in step one.
 
 ## Final check before delivery
 
-1. `render --out reports/draft-findings.md` and zero TODOs remain.
+1. `render --out reports/draft-findings.md` (verified only) and zero TODOs remain.
 2. Every finding in the report is `verified`, with a CVSS vector, a score whose
-   band equals the stated severity, and a measured impact with a denominator.
+   band equals the stated severity, a measured impact with a denominator, a
+   passing PoC gate (attack + clean control), an independent replay, and code
+   locations when the engagement was whitebox.
 3. Every High and Critical has numbered prerequisites and numbered steps, each
    step ending in an observation.
 4. Every cited path exists. `validate` prints no dangling evidence line.

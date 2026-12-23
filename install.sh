@@ -9,6 +9,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEST="${SKILLS_DIR:-$HOME/.hermes/skills}"
+BACKUP_DIR="${SKILLS_BACKUP_DIR:-$HOME/.hermes/skill-backups}"
 MODE="copy"
 FORCE=0
 STAMP="$(date +%Y%m%dT%H%M%S)"
@@ -33,8 +34,11 @@ install_tree() {
       read -r reply
       case "$reply" in [yY]*) ;; *) echo "skipped $dst"; return 0 ;; esac
     fi
-    mv "$dst" "$dst.bak-$STAMP"
-    echo "backed up -> $dst.bak-$STAMP"
+    mkdir -p "$BACKUP_DIR"
+    local safe
+    safe="$(printf '%s' "${dst#$DEST/}" | tr '/' '_')"
+    mv "$dst" "$BACKUP_DIR/${safe}.bak-$STAMP"
+    echo "backed up -> $BACKUP_DIR/${safe}.bak-$STAMP"
   fi
   if [ "$MODE" = "link" ]; then
     ln -s "$src" "$dst"
@@ -49,6 +53,9 @@ install_tree() {
 mkdir -p "$DEST"
 install_tree "$HERE/artex-mode" "$DEST/security/artex-mode"
 install_tree "$HERE/artex-skills" "$DEST/artex-skills"
+if [ -d "$HERE/recon-toolkit" ]; then
+  install_tree "$HERE/recon-toolkit" "$DEST/artex-recon"
+fi
 
 echo
 echo "self-test:"
@@ -56,5 +63,8 @@ bash "$DEST/security/artex-mode/scripts/selftest.sh" | tail -2
 
 echo
 echo "Installed into $DEST"
+echo "  skill          $DEST/security/artex-mode"
+echo "  playbooks      $DEST/artex-skills (includes recon, recon-init, recon-run, recon-triage)"
+echo "  recon toolkit  $DEST/artex-recon (ARTEX_RECON)"
 echo "Start a new Hermes session and ask it to run artex-mode for an authorized target."
 echo "The skill asks for authorization and an agent count before it creates a workspace."

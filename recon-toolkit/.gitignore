@@ -1,0 +1,7 @@
+programs/*/runs/*/raw/screenshots/
+programs/*/exports/
+__pycache__/
+*.pyc
+*.db-wal
+*.db-shm
+programs/

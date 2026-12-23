@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+:root{--bg:#f6f7f9;--panel:#ffffff;--ink:#1b1f24;--muted:#5d6670;--line:#d8dde3;--accent:#2f6fed;--hl:#ffb703;
+ --c-domain:#2f6fed;--c-ip:#e76f51;--c-service:#8338ec;--c-url:#2a9d8f;--c-unknown:#9aa3ad;--c-out:#c0392b;--sel:#ff5d8f}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--bg:#0f1317;--panel:#171c22;--ink:#e6eaef;--muted:#99a3ad;--line:#2a323b;--accent:#6ea0ff;--hl:#ffd166;
+ --c-domain:#6ea0ff;--c-ip:#ff8f6b;--c-service:#b388ff;--c-url:#4fd1c5;--c-unknown:#6d7681;--c-out:#ff6b6b;--sel:#ff7eb6}}
+:root[data-theme="dark"]{--bg:#0f1317;--panel:#171c22;--ink:#e6eaef;--muted:#99a3ad;--line:#2a323b;--accent:#6ea0ff;--hl:#ffd166;
+ --c-domain:#6ea0ff;--c-ip:#ff8f6b;--c-service:#b388ff;--c-url:#4fd1c5;--c-unknown:#6d7681;--c-out:#ff6b6b;--sel:#ff7eb6}
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:13px/1.45 ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;display:grid;grid-template-columns:270px 1fr 360px;grid-template-rows:100vh}
+aside{background:var(--panel);border-right:1px solid var(--line);padding:12px 14px;overflow:auto}
+aside.right{border-right:0;border-left:1px solid var(--line)}
+h1{font-size:14px;margin:0 0 8px;font-weight:600}h2{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:14px 0 6px}
+label.row{display:flex;align-items:center;gap:6px;padding:2px 0;cursor:pointer}label.row input{margin:0}
+.sw{width:10px;height:10px;border-radius:50%;display:inline-block}
+input[type=search],input[type=number]{width:100%;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)}
+button{padding:5px 9px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);cursor:pointer;font:inherit}
+button:hover{border-color:var(--accent)}button.primary{background:var(--accent);color:#fff;border-color:var(--accent)}
+.btns{display:flex;flex-wrap:wrap;gap:6px}
+main{position:relative;overflow:hidden}canvas{display:block;width:100%;height:100%;cursor:grab}
+#tip{position:absolute;pointer-events:none;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:12px;max-width:420px;word-break:break-all;display:none;box-shadow:0 2px 8px rgba(0,0,0,.15)}
+#stats{position:absolute;left:10px;bottom:8px;color:var(--muted);font-size:11px;background:var(--panel);padding:2px 6px;border-radius:4px;border:1px solid var(--line)}
+.kv{display:grid;grid-template-columns:92px 1fr;gap:2px 8px;font-size:12px}.kv div:nth-child(odd){color:var(--muted)}
+.kv div{word-break:break-all}
+.name{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;word-break:break-all}
+.pill{display:inline-block;padding:0 6px;border-radius:9px;font-size:11px;border:1px solid var(--line);margin:1px 2px 1px 0}
+.pill.done{border-color:#2a9d8f;color:#2a9d8f}.pill.pending,.pill.failed,.pill.skipped{border-color:#e76f51;color:#e76f51}.pill.negative{color:var(--muted)}
+.nb{cursor:pointer;color:var(--accent);word-break:break-all}.nb:hover{text-decoration:underline}
+.rel{margin:6px 0 2px;color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.05em}
+.muted{color:var(--muted)}small{color:var(--muted)}
+@media (max-width:900px){body{grid-template-columns:1fr;grid-template-rows:auto 60vh auto}aside{max-height:30vh}}
+</style>
+</head>
+<body>
+<aside>
+  <h1 id="title">__TITLE__</h1>
+  <div class="muted" id="sub"></div>
+  <h2>Search</h2>
+  <input type="search" id="q" placeholder="host, path, ip, title…  (Enter = focus)">
+  <h2>Types</h2>
+  <div id="types"></div>
+  <h2>Scope</h2>
+  <div id="scopes"></div>
+  <h2>Relations</h2>
+  <div id="rels"></div>
+  <h2>Show</h2>
+  <label class="row"><input type="checkbox" id="liveOnly"> live only</label>
+  <label class="row"><input type="checkbox" id="newOnly"> new in last run</label>
+  <label class="row"><input type="checkbox" id="authOnly"> seen only when logged in</label>
+  <label class="row"><input type="checkbox" id="uncovered"> has owed coverage</label>
+  <label class="row"><input type="checkbox" id="labels" checked> labels</label>
+  <h2>URLs</h2>
+  <div class="muted" style="margin-bottom:6px">Collapsed under their host. Click a host, then <em>expand</em>.</div>
+  <div class="btns"><button id="expandLive">expand live URLs of visible hosts</button><button id="collapseAll">collapse all URLs</button></div>
+  <h2>View</h2>
+  <div class="btns"><button id="fit">fit</button><button id="reheat">re-layout</button><button id="theme">theme</button></div>
+  <h2>Legend</h2>
+  <div class="muted">size = degree · filled = live · ring: solid = in, dashed = derived, dotted = unknown · red ring = out · gold = search hit</div>
+</aside>
+<main><canvas id="c"></canvas><div id="tip"></div><div id="stats"></div></main>
+<aside class="right" id="detail"><h2>Selected</h2><div class="muted">Click a node. Hover for a quick label. Drag to move, wheel to zoom, drag background to pan.</div></aside>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+(function(){
+const DATA = JSON.parse(document.getElementById('data').textContent);
+const N = DATA.nodes, E = DATA.edges;
+const byId = new Map(N.map(n=>[n.id,n]));
+const lastRun = N.reduce((m,n)=> n.last>m?n.last:m, '');
+const hostOf = n => n.type==='url' ? (n.host || (n.name.split('://')[1]||'').split('/')[0].split(':')[0]) : null;
+// URL -> host node (domain or ip) for collapsing
+const hostNode = new Map(); for (const n of N) if (n.type==='domain'||n.type==='ip') hostNode.set(n.name, n);
+const urlsByHost = new Map();
+for (const n of N) if (n.type==='url'){ const h=hostOf(n); if(!urlsByHost.has(h)) urlsByHost.set(h,[]); urlsByHost.get(h).push(n); }
+const sub = document.getElementById('sub');
+sub.textContent = `${N.length} nodes, ${E.length} edges` + (DATA.mode==='focus' ? ` · ${DATA.hops} hops around ${DATA.focus}` : ` · scopes ${DATA.scopes.join(',')}`) + (DATA.truncated?' · truncated':'');
+
+// ---------- state ----------
+const expanded = new Set();           // url ids shown explicitly
+const types = ['domain','ip','service','url'], scopes=['in','derived','unknown','out'];
+const relTypes = [...new Set(E.map(e=>e.r))].sort();
+const on = {type:new Set(DATA.mode==='focus'?types:['domain','ip','url']), scope:new Set(['in','derived','unknown']), rel:new Set(relTypes)};
+let liveOnly=false,newOnly=false,authOnly=false,uncoveredOnly=false,showLabels=true, query='', selected=null, hover=null;
+if (DATA.mode==='focus'){ const us=N.filter(n=>n.type==='url'); if(us.length<=120) for(const n of us) expanded.add(n.id); }
+
+function mk(container, list, set, color){
+  const el=document.getElementById(container);
+  for(const v of list){ const l=document.createElement('label'); l.className='row';
+    l.innerHTML=`<input type="checkbox" ${set.has(v)?'checked':''}> ${color?`<span class="sw" style="background:${color(v)}"></span>`:''}<span>${v}</span> <small id="cnt-${container}-${v}"></small>`;
+    l.querySelector('input').onchange=e=>{ e.target.checked?set.add(v):set.delete(v); refresh(); }; el.appendChild(l); }
+}
+const typeColor = t=>getComputedStyle(document.documentElement).getPropertyValue('--c-'+t).trim();
+mk('types',types,on.type,typeColor); mk('scopes',scopes,on.scope,null); mk('rels',relTypes,on.rel,null);
+document.getElementById('liveOnly').onchange=e=>{liveOnly=e.target.checked;refresh();};
+document.getElementById('newOnly').onchange=e=>{newOnly=e.target.checked;refresh();};
+document.getElementById('authOnly').onchange=e=>{authOnly=e.target.checked;refresh();};
+document.getElementById('uncovered').onchange=e=>{uncoveredOnly=e.target.checked;refresh();};
+document.getElementById('labels').onchange=e=>{showLabels=e.target.checked;};
+document.getElementById('q').oninput=e=>{query=e.target.value.trim().toLowerCase();};
+document.getElementById('q').onkeydown=e=>{ if(e.key==='Enter'){ const hit=vis.find(n=>n.name.toLowerCase().includes(query)) || N.find(n=>n.name.toLowerCase().includes(query)); if(hit){ if(hit.type==='url') expanded.add(hit.id); select(hit); refresh(); centerOn(hit);} } };
+document.getElementById('expandLive').onclick=()=>{ for(const n of vis) if(n.type!=='url') for(const u of (urlsByHost.get(n.name)||[])) if(u.live) expanded.add(u.id); refresh(); };
+document.getElementById('collapseAll').onclick=()=>{ expanded.clear(); refresh(); };
+document.getElementById('fit').onclick=fit; document.getElementById('reheat').onclick=()=>{alpha=1;};
+document.getElementById('theme').onclick=()=>{ const r=document.documentElement; const cur=r.getAttribute('data-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'); r.setAttribute('data-theme',cur==='dark'?'light':'dark'); };
+
+const owed = n => n.cov && Object.values(n.cov).some(s=>s==='pending'||s==='failed'||s==='skipped');
+function passes(n){
+  if(!on.type.has(n.type)||!on.scope.has(n.scope)) return false;
+  if(n.type==='url' && !expanded.has(n.id)) return false;
+  if(liveOnly && !n.live) return false;
+  if(newOnly && n.first!==lastRun) return false;
+  if(authOnly && !(n.sessions && !n.sessions.split(',').includes('anon'))) return false;
+  if(uncoveredOnly && !owed(n)) return false;
+  return true;
+}
+// ---------- derive visible graph (hosts + expanded urls, url-level edges lifted to hosts) ----------
+let vis=[], visEdges=[], agg=new Map();
+function refresh(){
+  vis = N.filter(passes); const vs=new Set(vis.map(n=>n.id));
+  const lift = id => { const n=byId.get(id); if(!n) return null; if(vs.has(id)) return id; if(n.type==='url'){ const h=hostNode.get(hostOf(n)); return h&&vs.has(h.id)?h.id:null;} return null; };
+  agg=new Map();
+  for(const e of E){ if(!on.rel.has(e.r)) continue; const s=lift(e.s), t=lift(e.t); if(!s||!t||s===t) continue;
+    const k=s+'|'+e.r+'|'+t; const a=agg.get(k); if(a) a.n++; else agg.set(k,{s,t,r:e.r,n:1,lifted:(s!==e.s||t!==e.t)}); }
+  visEdges=[...agg.values()];
+  for(const n of vis){ if(n.x===undefined){ n.x=(Math.random()-0.5)*800; n.y=(Math.random()-0.5)*800; n.vx=0;n.vy=0; } }
+  // counts
+  for(const t of types) document.getElementById(`cnt-types-${t}`).textContent = N.filter(n=>n.type===t).length;
+  for(const s of scopes) document.getElementById(`cnt-scopes-${s}`).textContent = N.filter(n=>n.scope===s).length;
+  for(const r of relTypes) document.getElementById(`cnt-rels-${r}`).textContent = E.filter(e=>e.r===r).length;
+  adj=new Map(); for(const e of visEdges){ (adj.get(e.s)||adj.set(e.s,[]).get(e.s)).push(e); (adj.get(e.t)||adj.set(e.t,[]).get(e.t)).push(e); }
+  alpha=Math.max(alpha,0.6);
+  document.getElementById('stats').textContent=`${vis.length} visible nodes · ${visEdges.length} edges (${visEdges.filter(e=>e.lifted).length} lifted from URLs)`;
+}
+let adj=new Map();
+
+// ---------- layout ----------
+const cv=document.getElementById('c'), ctx=cv.getContext('2d'); let W,H,dpr=devicePixelRatio||1;
+let tx=0,ty=0,scale=1, alpha=1;
+function resize(){ W=cv.clientWidth;H=cv.clientHeight; cv.width=W*dpr; cv.height=H*dpr; ctx.setTransform(dpr,0,0,dpr,0,0); } addEventListener('resize',resize); resize();
+const radius = n => 3+Math.min(10,Math.log2(1+(n.deg||0))*1.3);
+function tick(){
+  if(alpha<0.005) return; const nodes=vis; const k=0.02, rep=1800, link=0.04;
+  // grid repulsion
+  const cell=80, grid=new Map();
+  for(const n of nodes){ const gx=Math.floor(n.x/cell), gy=Math.floor(n.y/cell); const key=gx+','+gy; (grid.get(key)||grid.set(key,[]).get(key)).push(n); }
+  for(const n of nodes){ const gx=Math.floor(n.x/cell), gy=Math.floor(n.y/cell);
+    for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++){ const b=grid.get((gx+dx)+','+(gy+dy)); if(!b) continue;
+      for(const m of b){ if(m===n) continue; let ddx=n.x-m.x, ddy=n.y-m.y; let d2=ddx*ddx+ddy*ddy; if(d2<1){ddx=Math.random()-0.5;ddy=Math.random()-0.5;d2=1;} if(d2>cell*cell*2) continue;
+        const d=Math.sqrt(d2); const f=Math.min(6, rep/(d2+400))*alpha; n.vx+=ddx/d*f; n.vy+=ddy/d*f; } } }
+  for(const e of visEdges){ const a=byId.get(e.s), b=byId.get(e.t); if(!a||!b) continue; const dx=b.x-a.x, dy=b.y-a.y; const d=Math.sqrt(dx*dx+dy*dy)||1; const want=60+radius(a)+radius(b); const f=Math.max(-8,Math.min(8,(d-want)*link))*alpha; a.vx+=dx/d*f;a.vy+=dy/d*f;b.vx-=dx/d*f;b.vy-=dy/d*f; }
+  for(const n of nodes){ if(n.fixed) {n.vx=n.vy=0; continue;} n.vx-=n.x*k*alpha*0.3; n.vy-=n.y*k*alpha*0.3; n.vx*=0.5;n.vy*=0.5; const sp=Math.hypot(n.vx,n.vy); if(sp>12){n.vx*=12/sp;n.vy*=12/sp;} n.x+=n.vx;n.y+=n.vy; }
+  alpha*=0.985;
+}
+function draw(){
+  ctx.clearRect(0,0,W,H); ctx.save(); ctx.translate(W/2+tx,H/2+ty); ctx.scale(scale,scale);
+  const css=getComputedStyle(document.documentElement); const ink=css.getPropertyValue('--ink').trim(), muted=css.getPropertyValue('--line').trim();
+  const nbr = selected ? new Set((adj.get(selected.id)||[]).flatMap(e=>[e.s,e.t])) : null;
+  for(const e of visEdges){ const a=byId.get(e.s), b=byId.get(e.t); if(!a||!b) continue;
+    const dim = selected && !(e.s===selected.id||e.t===selected.id);
+    ctx.strokeStyle = dim? muted : (e.lifted? css.getPropertyValue('--c-url').trim() : ink); ctx.globalAlpha = dim?0.25:0.55; ctx.lineWidth=Math.min(4,0.6+Math.log2(e.n))/scale;
+    ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y); ctx.stroke();
+    // arrow head
+    const dx=b.x-a.x, dy=b.y-a.y, d=Math.sqrt(dx*dx+dy*dy)||1, r=radius(b)+2, px=b.x-dx/d*r, py=b.y-dy/d*r, s=4/scale;
+    ctx.beginPath(); ctx.moveTo(px,py); ctx.lineTo(px-dx/d*s-dy/d*s*0.6, py-dy/d*s+dx/d*s*0.6); ctx.lineTo(px-dx/d*s+dy/d*s*0.6, py-dy/d*s-dx/d*s*0.6); ctx.closePath(); ctx.fillStyle=ctx.strokeStyle; ctx.fill(); }
+  ctx.globalAlpha=1;
+  for(const n of vis){ const r=radius(n); const col=css.getPropertyValue('--c-'+(n.scope==='unknown'?'unknown':n.type)).trim();
+    const hit = query && n.name.toLowerCase().includes(query);
+    ctx.beginPath(); ctx.arc(n.x,n.y,r,0,Math.PI*2);
+    ctx.fillStyle = n.live? col : css.getPropertyValue('--panel').trim(); ctx.fill();
+    ctx.setLineDash(n.scope==='derived'?[3,2]:n.scope==='unknown'?[1,2]:[]); ctx.lineWidth=(n===selected?3:1.5)/scale;
+    ctx.strokeStyle = n===selected? css.getPropertyValue('--sel').trim() : hit? css.getPropertyValue('--hl').trim() : n.scope==='out'? css.getPropertyValue('--c-out').trim() : col; ctx.stroke(); ctx.setLineDash([]);
+    if(owed(n)){ ctx.beginPath(); ctx.arc(n.x+r*0.8,n.y-r*0.8,2.2/scale+1,0,Math.PI*2); ctx.fillStyle='#e76f51'; ctx.fill(); }
+    const fewNbr = nbr && nbr.size<=60 && nbr.has(n.id);
+    if(showLabels && (n===selected || hit || n===hover || fewNbr || (n.type!=='url' ? (scale>0.8 || n.deg>40) : scale>1.8))){ ctx.font=`${11/scale}px ui-monospace,Menlo,monospace`; ctx.fillStyle=ink; ctx.globalAlpha=(selected&&n!==selected&&!(nbr&&nbr.has(n.id)))?0.45:1;
+      let label=n.type==='url'? n.name.replace(/^https?:\/\//,'').slice(0,60) : n.name; ctx.fillText(label, n.x+r+2/scale, n.y+3/scale); ctx.globalAlpha=1; } }
+  ctx.restore();
+}
+function loop(){ tick(); draw(); requestAnimationFrame(loop); }
+function fit(){ if(!vis.length) return; let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9; for(const n of vis){x0=Math.min(x0,n.x);y0=Math.min(y0,n.y);x1=Math.max(x1,n.x);y1=Math.max(y1,n.y);} scale=Math.min(2,0.9*Math.min(W/(x1-x0+40),H/(y1-y0+40))); tx=-(x0+x1)/2*scale; ty=-(y0+y1)/2*scale; }
+function centerOn(n){ if(n.x===undefined) return; tx=-n.x*scale; ty=-n.y*scale; }
+// ---------- interaction ----------
+let drag=null, panning=null; const tip=document.getElementById('tip');
+const toWorld=(mx,my)=>[(mx-W/2-tx)/scale,(my-H/2-ty)/scale];
+function pick(mx,my){ const [x,y]=toWorld(mx,my); let best=null,bd=1e9; for(const n of vis){ const d=Math.hypot(n.x-x,n.y-y); if(d<radius(n)+4/scale && d<bd){best=n;bd=d;} } return best; }
+cv.onmousedown=e=>{ const n=pick(e.offsetX,e.offsetY); if(n){drag=n;n.fixed=true;} else panning={x:e.offsetX,y:e.offsetY,tx,ty}; };
+cv.onmousemove=e=>{ if(drag){ const [x,y]=toWorld(e.offsetX,e.offsetY); drag.x=x;drag.y=y; alpha=Math.max(alpha,0.1); return;} if(panning){ tx=panning.tx+e.offsetX-panning.x; ty=panning.ty+e.offsetY-panning.y; return; }
+  const n=pick(e.offsetX,e.offsetY); hover=n; if(n){ tip.style.display='block'; tip.style.left=(e.offsetX+12)+'px'; tip.style.top=(e.offsetY+12)+'px'; tip.textContent=`${n.name}  [${n.type}/${n.scope}${n.live?' live':''}${n.status_code?' '+n.status_code:''}]${n.title?' '+n.title:''}`; } else tip.style.display='none'; };
+cv.onmouseup=e=>{ if(drag){ const moved=Math.hypot(e.offsetX-(drag._mx||e.offsetX),0); drag.fixed=false; if(!panning){ select(drag);} drag=null; } else if(panning){ if(Math.abs(e.offsetX-panning.x)<3&&Math.abs(e.offsetY-panning.y)<3){ selected=null; renderDetail(); } panning=null; } };
+cv.onmouseleave=()=>{drag=null;panning=null;tip.style.display='none';};
+cv.onwheel=e=>{ e.preventDefault(); const f=Math.exp(-e.deltaY*0.0015); const [x,y]=toWorld(e.offsetX,e.offsetY); scale*=f; scale=Math.max(0.05,Math.min(8,scale)); tx=e.offsetX-W/2-x*scale; ty=e.offsetY-H/2-y*scale; };
+cv.ondblclick=e=>{ const n=pick(e.offsetX,e.offsetY); if(!n) return; if(n.type!=='url'){ toggleUrls(n); } else { expandNeighbors(n); } };
+
+function toggleUrls(h){ const us=urlsByHost.get(h.name)||[]; const anyShown=us.some(u=>expanded.has(u.id)); if(anyShown){ for(const u of us) expanded.delete(u.id); } else { const pick=us.filter(u=>u.live).concat(us.filter(u=>!u.live)).slice(0,150); for(const u of pick) expanded.add(u.id); } refresh(); }
+function expandNeighbors(n){ for(const e of E){ if(e.s===n.id||e.t===n.id){ const o=byId.get(e.s===n.id?e.t:e.s); if(o&&o.type==='url') expanded.add(o.id); } } refresh(); }
+function select(n){ selected=n; renderDetail(); }
+function esc(s){ return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function renderDetail(){
+  const d=document.getElementById('detail'); if(!selected){ d.innerHTML='<h2>Selected</h2><div class="muted">Click a node.</div>'; return; }
+  const n=selected; const rows=[['type',n.type],['scope',n.scope],['apex',n.apex],['live',n.live?'yes':'no'],['status',n.status_code],['title',n.title],['tech',Array.isArray(n.tech)?n.tech.join(', '):n.tech],['cdn',n.cdn],['server',n.webserver],['ports',Array.isArray(n.open_ports)?n.open_ports.join(', '):n.open_ports],['cname',n.cname],['link hop',n.link_hop],['blocked',n.blocked||n.browser_blocked?'yes':null],['sessions',n.sessions],['first run',n.first],['last run',n.last],['degree',n.deg]].filter(r=>r[1]!==undefined&&r[1]!==null&&r[1]!=='');
+  let h=`<h2>Selected</h2><div class="name">${esc(n.name)}</div><div class="btns" style="margin:8px 0">`;
+  if(n.type!=='url') h+=`<button id="b-urls">${(urlsByHost.get(n.name)||[]).some(u=>expanded.has(u.id))?'collapse':'expand'} ${ (urlsByHost.get(n.name)||[]).length } URLs</button>`;
+  h+=`<button id="b-nbr">expand neighbours</button><button id="b-center">centre</button><button id="b-copy">copy name</button></div>`;
+  h+=`<div class="kv">${rows.map(r=>`<div>${r[0]}</div><div>${esc(r[1])}</div>`).join('')}</div>`;
+  if(n.cov){ h+=`<h2>Coverage</h2><div>${Object.entries(n.cov).map(([k,v])=>`<span class="pill ${v}">${k}: ${v}</span>`).join('')}</div>`; }
+  // relations (full data, not just visible)
+  const groups={}; for(const e of E){ if(e.s===n.id){ (groups['-'+e.r+'->']=groups['-'+e.r+'->']||[]).push(e.t);} else if(e.t===n.id){ (groups['<-'+e.r+'-']=groups['<-'+e.r+'-']||[]).push(e.s);} }
+  h+=`<h2>Relations (${Object.values(groups).reduce((a,b)=>a+b.length,0)})</h2>`;
+  for(const [k,ids] of Object.entries(groups).sort((a,b)=>b[1].length-a[1].length)){ h+=`<div class="rel">${esc(k)} · ${ids.length}</div>`; const show=ids.slice(0,40);
+    h+=show.map(id=>{const o=byId.get(id); return o?`<div class="nb" data-id="${id}">${esc(o.name)} <small>[${o.type}/${o.scope}${o.live?' live':''}]</small></div>`:`<div class="muted">${id} (not in this export)</div>`;}).join(''); if(ids.length>40) h+=`<div class="muted">… ${ids.length-40} more</div>`; }
+  const urls=urlsByHost.get(n.name); if(urls&&urls.length){ h+=`<h2>URLs on this host (${urls.length})</h2>`; h+=urls.slice(0,60).map(u=>`<div class="nb" data-id="${u.id}">${esc(u.name.replace(/^https?:\/\/[^/]+/,'')||'/')} <small>${u.status_code||''} ${u.live?'live':''}${u.sessions&&!u.sessions.includes('anon')?' · auth-only':''}</small></div>`).join(''); if(urls.length>60) h+=`<div class="muted">… ${urls.length-60} more</div>`; }
+  d.innerHTML=h;
+  d.querySelectorAll('.nb').forEach(el=>el.onclick=()=>{ const o=byId.get(el.dataset.id); if(!o) return; if(o.type==='url') expanded.add(o.id); refresh(); select(o); centerOn(o); });
+  const bu=document.getElementById('b-urls'); if(bu) bu.onclick=()=>{toggleUrls(n); renderDetail();};
+  document.getElementById('b-nbr').onclick=()=>{expandNeighbors(n); renderDetail();};
+  document.getElementById('b-center').onclick=()=>centerOn(n);
+  document.getElementById('b-copy').onclick=()=>{ try{navigator.clipboard.writeText(n.name);}catch(e){} };
+}
+refresh(); if(DATA.root){ const r=byId.get(DATA.root); if(r){ select(r);} } setTimeout(fit,600); setTimeout(fit,2500); loop();
+window.G={get vis(){return vis},get visEdges(){return visEdges},draw,fit,tick,get st(){return {tx,ty,scale,alpha,W,H}}};
+})();
+</script>
+</body>
+</html>

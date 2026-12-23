@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# portable launcher: ./recon/recon <cmd> ...   (add recon/ to PATH or symlink this file)
+exec python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/recon.py" "$@"

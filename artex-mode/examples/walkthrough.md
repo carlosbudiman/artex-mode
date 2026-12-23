@@ -108,13 +108,21 @@ Reconcile. Coordinator reruns both decisive steps itself:
     curl -s https://app.acme.test/uploads/<name>.phtml?cmd=id
     -> uid=33(www-data)
 
-Both verified with fresh evidence. The credential stays `untested`: no
-authenticated surface was tried against it yet, so nobody claims it works.
+The single PoC Verifier writes one readable script per finding under
+`pocs/d1/poc.py` and `pocs/d2/poc.py`, then runs the harness gate twice:
 
+    $G poc-run --id d1 --script pocs/d1/poc.py --env LAB_URL=https://api.acme.test \
+      --secret-env ARTEX_TOKEN_A=bb/secrets/alice_token.txt
+    $G poc-run --id d2 --script pocs/d2/poc.py --env LAB_URL=https://app.acme.test
     $G verify --id d1 --evidence evidence/parsed/verify_d1.txt \
       --repro "curl ... /v1/users/2 with user A token" --actor verifier
     $G verify --id d2 --evidence evidence/parsed/verify_d2.txt \
       --repro "GET /uploads/x.phtml?cmd=id" --actor verifier
+
+Each gate prints `POC PASS` only after attack printed `POC-CONFIRMED` and the
+control printed `POC-CONTROL-CLEAN`; `verify` refuses without that gate and a
+fresh replay from a different actor. The credential stays `untested`: no
+authenticated surface was tried against it yet, so nobody claims it works.
     $G goal met --id g1 --evidence "d1" --actor coordinator
     $G goal met --id g2 --evidence "d2" --actor coordinator
     $G bb-post --topic credentials --key svc_reporting \
@@ -156,8 +164,9 @@ rather than a result.
 - The graph, not the summaries, is what the next round read.
 - Facts were recorded with a source, so "the target told us" and "we inferred
   it" never blur together in the report.
-- The coordinator reproduced both findings before calling them verified, and
-  each finding carried a measured impact rather than an adjective.
+- The PoC Verifier ran an attack+control gate and an independent replay before
+  either finding was verified; each carried a measured impact and a readable
+  executable POC, not an adjective.
 - The CORS dead end was a coverage row with a reason, so "nothing found" reads
   as work; the two untouched assets are named as gaps rather than implied clean.
 - One credential discovered but not validated stayed `untested`; the report did

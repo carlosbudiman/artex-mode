@@ -17,11 +17,19 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Byte-compile the engine
-        run: python3 -m py_compile artex-mode/scripts/artex_graph.py artex-mode/scripts/validate_workspace.py
+      - name: Byte-compile all engines
+        run: |
+          python3 -m py_compile artex-mode/scripts/*.py
+          python3 -m py_compile recon-toolkit/recon/recon.py recon-toolkit/recon/reconlib/*.py
 
       - name: Engine self-test
         run: bash artex-mode/scripts/selftest.sh
+
+      - name: Unit + integration tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Pipeline benchmark (old gate vs PoC-verified)
+        run: python3 tests/bench_pipeline.py
 
       - name: Skill frontmatter parses
         run: |

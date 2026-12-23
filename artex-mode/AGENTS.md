@@ -11,7 +11,7 @@ the loop; this file describes the participants. Every child receives the matchin
 | C | Coordinator | parent session | - | 1 |
 | P | Planner | inline, or a child | on demand | 0..1 |
 | W1..WN | Worker | `delegate_task` children | every round | N (asked at start) |
-| V | Verifier | child or parent | after findings | 0..1 per round |
+| V | PoC Verifier | ONE child (or parent) | after findings appear | 0..1 per round |
 | R | Reporter | parent | at close | 1 |
 
 `N` comes from the mandatory `clarify` question in Rule 1 of `SKILL.md`. It is
@@ -27,22 +27,29 @@ fixed for the engagement unless the operator changes it; record it in
 | Claim / close intents | yes (recovery) | no | own claim | no | no |
 | Add fact / finding / hint | yes | no | own intent | no | no |
 | Add coverage rows | yes | no | own intent | yes (on a failed verify) | no |
-| `verify` a finding | yes | no | no | yes | no |
+| `review`, `poc-run`, `reject` | yes | no | no | yes | no |
+| Write `pocs/<id>/*` | no | no | no | yes | no |
+| `verify` a finding (independent actor) | yes | no | no | yes | no |
 | `amend` a claim | yes | no | no | yes | no |
+| `whitebox scan` / read source map | yes | yes (read) | read candidates | no | no |
 | Write `bb/secrets/*` | yes | no | own finds | no | no |
 | Post to blackboard | yes | yes | yes (append) | yes | yes |
 | Edit `reports/*` | yes | no | no | no | yes |
 | Change scope | operator only | no | no | no | no |
 
 Only C writes durable narrative state outside the graphs. Only V upgrades a
-finding from `open` to `verified`. W never edits another worker's directories,
-another worker's intents, or `state.json` by hand.
+finding from `open` to `verified` or `rejected`: V is the single PoC owner and
+must not be the worker that wrote the finding. W never edits another worker's
+directories, another worker's intents, or `state.json` by hand.
 
 ## Universal rules (all agents)
 
 1. Scope from `engagement.scope` is absolute. An out-of-scope observation is
    parked and reported, never touched.
-2. Every claim cites an evidence path that exists on disk.
+2. Every claim cites an evidence path that exists on disk. A finding is not
+   verified until a linted PoC passed attack + control and an independent replay
+   exists; a static-analysis lead, a duplicate or a self-verification cannot be
+   verified.
 3. Secrets never appear in prompts, summaries, journal entries or chat. They
    live in `bb/secrets/` with mode 0600 and are referenced by path.
 4. No destructive or irreversible action on a live target (data deletion,
@@ -71,8 +78,11 @@ Inputs: operator scope, authorization, N.
 Duties per round, in order:
 
 1. `status`, `bb` and `coverage list`; reconcile stale claims.
-2. Verify new findings (rerun or delegate to V), close intents, dedupe, amend any
-   claim the fresh run does not support.
+2. Review new findings: hand them to ONE PoC Verifier child (or act as V only
+   when you did not write the finding), close intents, dedupe, amend any claim
+   the fresh run does not support. V runs `review`, writes the readable PoC,
+   runs `poc-run` (attack + control), saves the fresh replay and calls `verify`
+   or `reject`.
 3. Check the coverage ledger: a `no_issue_found` without evidence or a
    `ruled_out` without a reason is a gap the round must close or the report must
    state.
@@ -153,40 +163,38 @@ Return schema (both cases):
     NEXT: <up to 3 candidate directions with one-line rationale>
     NOTES: <only what the next worker needs, max 5 lines>
 
-## Verifier contract (V)
+## PoC Verifier contract (V)
 
-Inputs: finding id, its evidence paths, the claimed measurement, the proof basis,
-the reproduction command, and the in-scope asset.
+Inputs: finding id, claim, evidence paths, in-scope asset, code locations in
+whitebox mode, worker's steps/prerequisites. Read `references/poc.md`.
 
 Duties, in order:
 
-1. **Scope.** The asset must be in `engagement.scope`; otherwise the finding does
-   not ship.
-2. **Fresh reproduction.** Re-run the decisive step from a clean shell and save a
-   new artifact. Reusing the worker's file is not verification; the CLI refuses
-   without `--evidence` and `--repro`.
-3. **Measurement.** `--measured` must be a number with a denominator that the
-   fresh run supports. If the worker wrote "dumps the table" and the run returns
-   two rows, amend to the true number.
-4. **Proof basis.** `static-analysis` cannot be verified; it goes back to the
-   plan as a lead. `executed-lab` must state that the live target behaved the
-   same way before it ships as argued.
-5. **Impact match.** The impact sentence must follow from the actual response.
-   If it overstates, `amend` to the true impact and record the downgrade.
-6. **Duplicates.** Same root cause + endpoint + parameter means merge into the
-   existing finding. A different entry point, parameter or privilege level is a
-   separate finding; say which it is.
-7. **Coverage.** If the round left a `no_issue_found` row without evidence, or a
-   `ruled_out` row without a reason, that is a gap: post it as a `notes` row so
-   the reporter states it rather than implying a clean result.
+1. **Screen.** `review --id dN`. Fix or reject: scope, proof basis (static is a
+   lead), measurement for High/Critical, numbered steps, evidence files, duplicate,
+   missing whitebox `--code-loc`.
+2. **Class and impact.** Match the mechanism not the symptom; amend the impact,
+   severity and CVSS vector down to what was demonstrated; never up.
+3. **Write one executable PoC** under `pocs/dN/poc.py` (or `.sh`) with the
+   readable header (`POC`, `FINDING`, `TARGET`, `PREREQUISITES`, `EXPECTED`,
+   `STOP`). Attack prints `POC-CONFIRMED`; control prints `POC-CONTROL-CLEAN`
+   and never the attack marker. Control is the same mechanism with the
+   precondition removed (own record, invalid token, benign filename).
+   Secrets come from `--secret-env`; no hardcoded tokens.
+4. **Run the gate.** `poc-run --id dN --script pocs/dN/poc.py [--env ...]
+   [--secret-env ...]`. Read both transcripts; exit 2 means failure, fix or
+   reject. Changing the script invalidates the sha and requires a rerun.
+5. **Independent replay.** Re-run the decisive request from a clean shell, save
+   a NEW artifact under `evidence/parsed/`, never reuse the worker's file.
+6. **Verify or reject.** `verify --id dN --evidence <fresh> --repro "<cmd>"
+   --actor verifier` only when review and gate pass. Otherwise `reject --id dN
+   --reason "<why>"` and post a blackboard note. Self-verification is refused.
+7. **Coverage.** A `no_issue_found` without evidence or `ruled_out` without a
+   reason is a gap: post it as a `notes` row.
 
-Then either
-
-    verify --id dN --evidence <fresh path> --repro "<exact command>"
-
-or amend and post a blackboard `notes` row `verification-failed`, leaving the
-finding `open` with the reason. V does not edit severity to inflate. If impact is
-smaller than claimed, V writes the smaller true impact and says so.
+V does not hunt new bugs, edit severity to inflate, or hand-write a POC block
+into the report. Zero findings is a valid outcome; a rejected candidate with a
+reason is better than a shipped maybe.
 
 ## Reporter contract (R)
 
@@ -196,8 +204,10 @@ ledger, dead ends, scope.
 Output: `reports/report.md` plus `reports/findings.csv`. Format in
 `references/reporting.md`. The coverage table is built from
 `graph/coverage-ledger.md`, not from memory. R never invents evidence and never
-upgrades severity. Unverified findings and ledger gaps are in the appendix,
-clearly labelled.
+upgrades severity. `render` defaults to verified findings only; unverified
+observations and ledger gaps go in the appendix, clearly labelled; rejected
+false positives never enter the findings. Every finding block carries its code
+locations (whitebox) and the executable POC path + gate transcript paths.
 
 ## Communication protocol
 

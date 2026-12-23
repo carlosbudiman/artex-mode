@@ -10,16 +10,24 @@ primary playbook and only the references that playbook names. Loading three
 | Intent class | Playbook | Notes |
 |---|---|---|
 | Subdomain/asset discovery, breadth-first recon | `artex-skills/bbot-recon` | passive vs active modules gated by program policy |
+| Full program recon workflow (scope, run, verify, triage) | `artex-skills/recon` (+ `recon-init`, `recon-run`, `recon-triage`) | engine in `recon-toolkit/` (`$ARTEX_RECON`) |
 | API surface mapping from a web app or SPA | `artex-skills/api-recon` | endpoints, params, feature triggers |
 | API attacks: BOLA, BFLA, JWT/OAuth, GraphQL, business logic | `artex-skills/api-security` | needs two accounts for authz proof |
 | PHP LFI/file inclusion, session.upload_progress | `artex-skills/php2shell` | lab-first; CVE-2026-109618/109619 |
-| White-box review of provided source | `artex-skills/codeaudit` | attacker-first sink tracing |
+| White-box review of provided source | `artex-skills/codeaudit` | attacker-first sink tracing; pair with `whitebox candidates` and then a live proof |
 | Recovering a bug from a vendor patch / N-day | `artex-skills/patch-diff` | before/after builds |
 | Binary, APK, IPA, JAR, JS bundle analysis | `artex-skills/rea` | needs the rea MCP server |
 | EDR/AV telemetry, authorized adversary simulation | `artex-skills/edr-bypass-re` | isolated lab only |
 | ScopeSentry projects, tasks, asset queries | `artex-skills/scopesentry` | platform operations |
 | Browser automation, authenticated UI flows, screenshots | `artex-skills/playwright-cli` | session capture for evidence |
+| AI bot/agent runtime isolation, container escape, bot tool/MCP abuse | `security/ai-agent-sandbox-assessment` | browser/MCP command paths, loopback trust, pod isolation checklist |
 | Anything not covered above | `security/pentest` | general web/API/mobile pipeline and its references |
+
+The recon toolkit (`$ARTEX_RECON`, installed at `~/.hermes/skills/artex-recon`)
+is a deterministic map with a coverage ledger and a `checks` stage; its four
+skills carry their own `RECON` preamble and `RECON_HOME` override. Use `recon`
+for breadth-first program mapping, then hand its `requests`/`params` tables to
+the API and pentest playbooks.
 
 The `security/pentest` skill's references cover the classes that show up most in
 real engagements: `references/web2-pipeline.md`, `api-security` adjacent auth

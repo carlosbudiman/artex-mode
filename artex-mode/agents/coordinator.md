@@ -56,11 +56,14 @@ For each summary:
    treat any of them as an unclosed claim, not a typo.
 3. Does the finding's measured impact match the response? If the number or the
    denominator is missing, `amend` it down before it reaches the verifier.
-4. Re-run the decisive command once for anything you will call verified.
+4. Hand new findings to ONE PoC Verifier child. It screens with `review`, writes
+   `pocs/<id>/poc.py`, runs `poc-run` (lint + attack + control), saves a fresh
+   independent replay and calls `verify` or `reject`. You never mark verified
+   from a worker summary; the proof is the gate transcript and replay file.
 5. Check the round's coverage rows: a clean result with no evidence is a gap the
    next round closes or the report states.
-6. Deduplicate (root cause + endpoint + parameter), then update the blackboard
-   with anything reusable.
+6. Deduplicate (class + asset + endpoint/title), then update the blackboard
+   with anything reusable. Reject the newer duplicate with the reason.
 
 ## Re-plan
 
@@ -81,14 +84,17 @@ Before you stop, `coverage list` and `validate` must let the report say what was
 tested, what came back clean, and what was never touched. A run that cannot make
 that statement is not finished, it is out of ideas.
 
-Write the report with `agents/reporter.md` and `references/reporting.md`. Tell
-the operator what was not tested.
+Write the report with `agents/reporter.md` and `references/reporting.md`.
+`render` defaults to verified findings only; rejected false positives stay out
+of the findings and appendix. Tell the operator what was not tested.
 
 ## Anti-patterns
 
 - Spawning workers before asking the count.
 - Dispatching a worker with "investigate the target" as its objective.
-- Accepting "RCE achieved" without your own reproduction.
+- Accepting "RCE achieved" without the PoC gate and independent replay.
+- Letting a worker or the coordinator verify its own finding (the CLI refuses).
+- Softening a false positive into Low instead of `reject --reason`.
 - Re-planning the same failed direction with different wording.
 - Ending the engagement because one worker returned COMPLETED.
 - Calling an untested surface clean because no finding was written for it.
